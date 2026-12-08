@@ -8,6 +8,37 @@ const C = require('../engine/lib/config');
 const P = require('../engine/lib/paths');
 const store = require('../engine/lib/store');
 const H = require('../engine/lib/handoff');
+const PK = require('../engine/lib/picker');
+const MS = require('../engine/lib/mainsettings');
+
+const EFFORT_SHORT: Record<string, string> = { low: 'low', medium: 'med', high: 'high', xhigh: 'xhigh', max: 'max' };
+/** "opus·med" style label from a model id/alias and effort; unknown parts are omitted, never guessed. */
+export function modelLabel(model: string | null | undefined, effort?: string | null): string {
+  const alias = model ? PK.aliasForModelId(model) || String(model).replace(/^claude-/, '') : null;
+  if (!alias) return '';
+  return effort ? `${alias}·${EFFORT_SHORT[effort] || effort}` : alias;
+}
+
+function pickerView(cfg: Any, root: string | null): Any {
+  const pc = PK.pickerConfig(cfg, root);
+  const g = cfg.picker || {};
+  let mainSel: Any = { applied: null };
+  try {
+    mainSel = MS.status();
+  } catch (e) {
+    mainSel = { applied: null, error: String(e) };
+  }
+  return {
+    effective: pc,
+    global: { autoModel: g.autoModel, autoEffort: g.autoEffort, preference: g.preference, minModel: g.minModel, modelOverride: g.modelOverride, effortOverride: g.effortOverride, applyToSubagents: g.applyToSubagents },
+    project: root ? (g.projects || {})[P.pathKey(root)] || {} : {},
+    catalog: PK.availability(),
+    policy: PK.POLICY,
+    tiers: PK.TIERS,
+    efforts: PK.EFFORTS,
+    mainSelection: mainSel,
+  };
+}
 
 type Any = any; // state files are plain JSON written by the engine
 
@@ -73,6 +104,7 @@ export function buildViewModel(root: string | null, roots: string[], hooks: Hook
     roots,
     project: null,
     hasState: false,
+    picker: pickerView(cfg, root ? P.normalizePath(root) : null),
   };
   if (!root) {
     vm.project = { root: null, name: 'No folder open', managed: false, enabled: false, reason: 'no-folder' };
@@ -144,6 +176,11 @@ function buildFromState(st: Any, cfg: Any, dir: string, now: number): Any {
         parent: a.parent || 'main',
         sessionId: a.sessionId,
         seenRunning: a.seenRunning,
+        // Model/effort: what the picker asked for, what Claude Code launched, what the log shows.
+        pick: a.pick ? { model: a.pick.model, effort: a.pick.effort, status: a.pick.status, tierName: a.pick.tierName, reasons: a.pick.reasons || [], source: a.pick.source, signals: a.pick.signals || [] } : null,
+        launch: a.launch || null,
+        modelActual: a.modelActual || (a.context && a.context.model) || null,
+        modelLabel: modelLabel(a.modelActual || (a.context && a.context.model) || (a.launch && a.launch.model) || (a.pick && a.pick.model), (a.launch && a.launch.effort) || (a.pick && a.pick.effort)),
       };
     })
     .sort((x, y) => String(y.startedAt).localeCompare(String(x.startedAt)));
@@ -164,6 +201,10 @@ function buildFromState(st: Any, cfg: Any, dir: string, now: number): Any {
           sessionId: sess.id,
           status: sess.status === 'active' && minutes(sess.lastActivity, now)! > 20 ? 'idle' : sess.status,
           context: ctx ? { percent: ctx.percent, tokens: ctx.tokens, window: ctx.window, source: ctx.source, windowSource: ctx.windowSource, model: ctx.model } : null,
+          model: ctx ? ctx.model : null,
+          effort: ctx ? ctx.effort || null : null,
+          modelLabel: ctx ? modelLabel(ctx.model, ctx.effort) : '',
+          pick: sess.pick || null,
           level: sess.level,
           startedAt: sess.startedAt,
           lastActivity: sess.lastActivity,
@@ -199,6 +240,15 @@ function buildFromState(st: Any, cfg: Any, dir: string, now: number): Any {
     handoffs,
     master,
     links: (st.links || []).slice(-60),
+    decisions: ((st.picker && st.picker.decisions) || [])
+      .slice(-40)
+      .reverse()
+      .map((d: Any) => {
+        const a = d.agentId && st.agents[d.agentId];
+        return { ...d, status: (a && a.pick && a.pick.status) || d.status, verifiedModel: (a && a.pick && a.pick.verifiedModel) || null, launch: (a && a.launch) || null };
+      }),
+    mainPick: (st.picker && st.picker.main) || null,
+    lastCompaction: st.lastCompaction || null,
     analytics: cfg.analytics.enabled ? buildAnalytics(st, cfg, dir, agentsRaw) : { disabled: true },
   };
 }
@@ -263,7 +313,10 @@ export function statusBar(vm: Any): { text: string; tooltip: string; warn: boole
   const hooksNote = vm.global.hooks && !vm.global.hooks.installed ? ' | HOOKS NOT INSTALLED' : '';
   if (!vm.hasState) return { text: `$(hubot) ORCH ready${hooksNote}`, tooltip: 'No orchestration activity recorded for this project yet.', warn: !!hooksNote };
   const o = vm.overview;
-  const parts = [`MAIN ${fmtCtx(o.main && o.main.context)}`, `AGENTS ${o.agents.total}`, `ACTIVE ${o.agents.active}`];
+  const ml = o.main && o.main.modelLabel;
+  const parts = [`MAIN ${fmtCtx(o.main && o.main.context)}${ml ? ' ' + ml : ''}`, `AGENTS ${o.agents.total}`, `ACTIVE ${o.agents.active}`];
+  const mp = o.main && o.main.pick;
+  if (mp && mp.status === 'recommended' && mp.model) parts.push(`PICK ${mp.model}${mp.effort ? '·' + (EFFORT_SHORT[mp.effort] || mp.effort) : ''}?`);
   const m = vm.master;
   if (m && !m.consumedBy) parts.push(m.state === 'ready' ? 'HANDOFF READY' : 'HANDOFF PREP');
   else if (o.handoffReadiness === 'required') parts.push('HANDOFF REQUIRED');
@@ -277,6 +330,8 @@ export function statusBar(vm: Any): { text: string; tooltip: string; warn: boole
     `Agents: ${o.agents.active} active · ${o.agents.completed} completed · ${o.agents.waiting} waiting · ${o.agents.failed} failed`,
     `Tasks: ${o.tasks.outstanding} outstanding · ${o.tasks.completed} completed`,
     `Handoff: ${o.handoffReadiness} · Recovery: ${o.recovery.status}`,
+    `Main model: ${(o.main && o.main.model) || 'unknown'} · effort ${(o.main && o.main.effort) || 'unknown'} (from Claude Code's log)`,
+    mp && mp.model ? `Picker: ${mp.tierName} task → ${mp.model}${mp.effort ? ' / ' + mp.effort : ''} (${mp.status === 'matches' ? 'current model matches' : 'recommended — not applied; use /model or the sidebar'})` : 'Picker: no recommendation yet',
     '≈ = derived estimate · — = unavailable',
   ].join('\n');
   return { text: `$(hubot) ${parts.join(' | ')}${hooksNote}`, tooltip, warn: level === 'prepare' || level === 'critical' || !!hooksNote };

@@ -87,6 +87,7 @@
       ['context', 'Context'],
       ['handoffs', 'Handoffs'],
       ...(vm.cfg && vm.cfg.dashboard.brainViewEnabled !== false ? [['brain', 'Brain']] : []),
+      ['models', 'Models'],
       ['controls', 'Controls'],
     ];
     if (!tabs.some((t) => t[0] === ui.tab)) ui.tab = 'overview';
@@ -119,6 +120,7 @@
     const mainCard = `<div class="card"><div class="row spread"><div class="k">Main agent</div><div class="k">${m ? esc(m.status) : '—'}</div></div>
 <div class="v">${ctxText(m && m.context)} <span class="small muted">${esc(lvlTxt)}</span></div>${gauge(m && m.context ? m.context.percent : null, [T.warningPercent, T.prepareHandoffPercent, T.criticalHandoffPercent])}
 <div class="s">${m && m.context && m.context.tokens != null ? `${num(m.context.tokens)} of ${num(m.context.window)} tokens · ${num(m.context.window - m.context.tokens)} remaining (${m.context.source === 'actual' ? 'actual' : 'derived'})` : 'Context unavailable until the first model reply is logged.'}</div>
+<div class="s">Model ${m && m.model ? `<b>${esc(m.model)}</b>` : '<span class="muted">unknown</span>'} · effort ${m && m.effort ? `<b>${esc(m.effort)}</b>` : '<span class="muted">unknown</span>'} <span class="muted">(from Claude Code's log)</span>${m && m.pick && m.pick.model ? ` · picker: ${pickTag(m.pick.status)} ${esc(m.pick.model)}${m.pick.effort ? '·' + esc(m.pick.effort) : ''} <button class="link" data-tab="models">why</button>` : ''}</div>
 <div class="s">Session ${esc(short(m && m.sessionId))} · runtime ${mins(m && m.runtimeMin)} · last activity ${ago(m && m.lastActivity)}${o.otherActiveSessions ? ` · ${o.otherActiveSessions} other active session(s)` : ''}</div></div>`;
     const a = o.agents;
     const handoffCls = o.handoffReadiness.startsWith('ready') ? 'completed' : o.handoffReadiness === 'not needed' ? null : 'handoff';
@@ -168,7 +170,7 @@ ${actions ? `<div class="row small">${t.briefPath ? openBtn(t.briefPath, 'Brief'
     const prog = a.progress ? ` · todo ${a.progress.done}/${a.progress.total}` : '';
     return `<div class="item" id="agent-${esc(a.id)}"><div class="row spread" data-toggle-agent="${esc(a.id)}" role="button" aria-expanded="${open}">
 <span>${open ? '▾' : '▸'} <b>${esc(a.name)}</b> <span class="mono muted">${esc(short(a.id))}</span></span>${statusTag(a.group)}</div>
-<div class="small">${esc(a.taskId)} · ${esc((a.description || a.taskTitle || '').slice(0, 80))}</div>
+<div class="small">${esc(a.taskId)} · ${esc((a.description || a.taskTitle || '').slice(0, 80))}${a.modelLabel ? ` · <span class="mono">${esc(a.modelLabel)}</span>` : ''}${a.pick ? ' ' + pickTag(a.pick.status) : ''}</div>
 <div class="row small muted">context ${ctxText(a.context)} · runtime ${mins(a.runtimeMin)} · started ${ago(a.startedAt)} · last ${ago(a.lastActivity)}${a.lastTool ? ' (' + esc(a.lastTool) + ')' : ''}${prog} · handoff: ${esc(a.handoffStatus)}</div>
 ${open ? agentDetailHtml(a) : ''}</div>`;
   }
@@ -180,6 +182,7 @@ ${open ? agentDetailHtml(a) : ''}</div>`;
     return `<div class="detail">
 <div class="kv small"><div>Agent ID</div><div class="mono">${esc(a.id)}</div><div>Status</div><div>${esc(a.status)}${a.gate ? ' — ' + esc(a.gate.reason) : ''}</div>
 <div>Started</div><div>${esc(a.startedAt || '—')}</div><div>Context</div><div>${ctxText(a.context)}${a.context && a.context.tokens != null ? ` (${num(a.context.tokens)} tokens; start ${a.baselinePercent ?? '—'}%, peak ${a.peakPercent ?? '—'}%)` : ''}</div>
+<div>Model</div><div>${modelLine(a)}</div>
 <div>Tool calls</div><div>${a.toolCalls}</div>${a.replacementOf ? `<div>Replaces</div><div class="mono">${esc(a.replacementOf)}</div>` : ''}${a.replacedBy ? `<div>Replaced by</div><div class="mono">${esc(a.replacedBy)}</div>` : ''}</div>
 ${sec('Original task', d.originalTask)}
 ${sec('Completed work', d.completed)}
@@ -428,10 +431,104 @@ ${chk('dashboard.statusBarEnabled', 'Status bar item', c.dashboard.statusBarEnab
   }
   const num0 = (n) => Number(n).toLocaleString();
 
+  // ---------- Models (automatic model & effort picker) ----------
+  const PICK_STATUS = {
+    verified: ['completed', 'verified'],
+    applied: ['completed', 'applied'],
+    requested: ['waiting', 'requested'],
+    explicit: ['waiting', 'set by Agent call'],
+    mismatch: ['failed', 'not applied'],
+    recommended: ['waiting', 'recommended'],
+    matches: ['completed', 'matches'],
+    off: ['muted', 'picker off'],
+    'not-applicable': ['muted', 'not applicable'],
+    inherited: ['muted', 'inherited'],
+  };
+  function pickTag(st) {
+    const p = PICK_STATUS[st];
+    if (!p) return '';
+    return p[0] === 'muted' ? `<span class="small muted">[${esc(p[1])}]</span>` : statusTagRaw(p[0], p[1]);
+  }
+  function modelLine(a) {
+    const p = a.pick;
+    const parts = [];
+    if (p) parts.push(`picker: ${p.tierName ? esc(p.tierName) + ' task → ' : ''}${esc(p.model || 'inherited')}${p.effort ? ' / ' + esc(p.effort) : ''} ${pickTag(p.status)}`);
+    if (a.launch) parts.push(`launched as ${esc(a.launch.model || 'inherited')}${a.launch.effort ? ' / ' + esc(a.launch.effort) : ''} (.meta.json)`);
+    if (a.modelActual) parts.push(`log shows <span class="mono">${esc(a.modelActual)}</span>`);
+    if (p && p.reasons && p.reasons.length) parts.push(`<span class="muted">why: ${esc(p.reasons.join('; '))}</span>`);
+    return parts.join('<br>') || '<span class="muted">unknown</span>';
+  }
+  function opt(v, label, cur) {
+    const val = v == null ? '' : String(v);
+    const sel = (cur == null ? '' : String(cur)) === val;
+    return `<option value="${esc(val)}" ${sel ? 'selected' : ''}>${esc(label)}</option>`;
+  }
+  function pickerSelect(scope, key, label, cur, options) {
+    return `<label class="set"><span>${label}</span><span><select data-picker="${key}" data-scope="${scope}">${options.map(([v, l]) => opt(v, l, cur)).join('')}</select></span></label>`;
+  }
+  function models() {
+    const pk = vm.picker;
+    if (!pk) return '<div class="empty">Picker data unavailable.</div>';
+    const g = pk.global;
+    const eff = pk.effective;
+    const pr = pk.project || {};
+    const aliases = pk.catalog.map((c) => [c.alias, `${c.alias} (${c.label})`]);
+    const effOpts = pk.efforts.map((e) => [e, e]);
+    const o = vm.overview;
+    const m = o && o.main;
+    const mp = (m && m.pick) || vm.mainPick;
+    const sel = pk.mainSelection || {};
+    const p = vm.project || {};
+    const out = [];
+    out.push('<h2>Main agent</h2>');
+    out.push(`<div class="card"><div class="s">Running now: ${m && m.model ? `<b>${esc(m.model)}</b>` : '<span class="muted">unknown</span>'} · effort ${m && m.effort ? `<b>${esc(m.effort)}</b>` : '<span class="muted">unknown</span>'} <span class="muted">(read from Claude Code's session log)</span></div>`);
+    if (mp && mp.model) {
+      out.push(`<div class="s">Latest prompt: <b>${esc(mp.tierName)}</b> task (${esc((mp.signals || []).join(', '))}) → recommended <b>${esc(mp.model)}</b>${mp.effort ? ' · <b>' + esc(mp.effort) + '</b> effort' : ''} ${pickTag(mp.status)}</div>
+<div class="s muted">${esc((mp.reasons || []).join('; '))}</div>`);
+      if (mp.status === 'recommended') out.push(`<div class="s">Claude Code cannot change the model of a running session from a hook, so this is <b>not applied</b>. Switch now with <span class="mono">/model ${esc(mp.model)}</span>${mp.effort ? ` and <span class="mono">/effort ${esc(mp.effort)}</span>` : ''}, or apply it to new sessions.</div>`);
+      out.push(`<div class="row" style="margin-top:6px"><button class="btn" data-cmd="applyMain" data-model="${esc(mp.model)}" data-effort="${esc(mp.effort || '')}">Apply ${esc(mp.model)}${mp.effort ? ' / ' + esc(mp.effort) : ''} to new sessions</button></div>`);
+    } else out.push('<div class="s muted">No recommendation yet: one is made for each new prompt in this project.</div>');
+    out.push(`<div class="s">New sessions: ${sel.applied ? `<b>${esc(sel.applied.model)}${sel.applied.effort ? ' / ' + esc(sel.applied.effort) : ''}</b> applied ${ago(sel.at)} ${sel.inEffect ? statusTagRaw('completed', 'in effect') : statusTagRaw('waiting', 'changed since')} <button class="link" data-cmd="restoreMain">Restore previous</button>` : '<span class="muted">Claude Code\'s own setting (nothing applied by the picker)</span>'}</div></div>`);
+    out.push('<h2>Subagents</h2>');
+    out.push(`<div class="small muted">Subagents are started with the chosen model and effort automatically (Agent tool input, set by the orchestrator's hook). <i>applied</i> = Claude Code launched it that way; <i>verified</i> = its log shows that model.</div>`);
+    const ds = vm.decisions || [];
+    out.push(ds.length ? `<div class="list">${ds.map((d) => `<div class="item"><div class="row spread"><span><b>${esc(d.taskId || '')}</b> ${esc(String(d.title || '').slice(0, 60))}</span>${pickTag(d.status)}</div>
+<div class="small">${esc(d.tierName || '—')} → <span class="mono">${esc(d.model || 'inherited')}${d.effort ? '·' + esc(d.effort) : ''}</span>${d.verifiedModel ? ` · ran on <span class="mono">${esc(d.verifiedModel)}</span>` : ''}${d.attempt > 1 ? ' · attempt ' + d.attempt : ''} · ${esc(d.source || '')} · ${ago(d.at)}</div>
+<div class="small muted">${esc((d.reasons || []).join('; '))}</div></div>`).join('')}</div>` : '<div class="empty">No subagent decisions yet in this project.</div>');
+    out.push('<h2>Settings (all projects)</h2>');
+    out.push(`<label class="set"><span>Automatic model selection</span><span><input type="checkbox" data-picker="autoModel" data-scope="global" ${g.autoModel ? 'checked' : ''}></span></label>
+<label class="set"><span>Automatic effort selection</span><span><input type="checkbox" data-picker="autoEffort" data-scope="global" ${g.autoEffort ? 'checked' : ''}></span></label>
+<label class="set"><span>Apply to subagents</span><span><input type="checkbox" data-picker="applyToSubagents" data-scope="global" ${g.applyToSubagents ? 'checked' : ''}></span></label>
+${pickerSelect('global', 'preference', 'Preference', g.preference, [['efficiency', 'Prefer efficiency'], ['balanced', 'Balanced'], ['quality', 'Maximum quality']])}
+${pickerSelect('global', 'minModel', 'Minimum model', g.minModel, [[null, 'none'], ...aliases])}
+${pickerSelect('global', 'modelOverride', 'Manual model override', g.modelOverride, [[null, 'automatic'], ...aliases])}
+${pickerSelect('global', 'effortOverride', 'Manual effort override', g.effortOverride, [[null, 'automatic'], ...effOpts])}
+<div class="row"><button class="btn" data-cmd="pickerReset" data-scope="global">Reset to automatic</button></div>`);
+    if (p.root) {
+      const inh = (k, list) => [['inherit', `inherit: ${g[k] == null ? (k === 'minModel' ? 'none' : 'automatic') : String(g[k])}`], ...list];
+      out.push(`<h2>This project only</h2><div class="small muted">${esc(p.root)} — overrides here beat the settings above. Effective now: ${esc(eff.preference)}, model ${esc(eff.modelOverride || 'automatic')}, effort ${esc(eff.effortOverride || 'automatic')}.</div>
+${pickerSelect('project', 'preference', 'Preference', pr.hasOwnProperty('preference') ? pr.preference : 'inherit', inh('preference', [['efficiency', 'Prefer efficiency'], ['balanced', 'Balanced'], ['quality', 'Maximum quality']]))}
+${pickerSelect('project', 'modelOverride', 'Model', pr.hasOwnProperty('modelOverride') ? pr.modelOverride : 'inherit', inh('modelOverride', [[null, 'automatic'], ...aliases]))}
+${pickerSelect('project', 'effortOverride', 'Effort', pr.hasOwnProperty('effortOverride') ? pr.effortOverride : 'inherit', inh('effortOverride', [[null, 'automatic'], ...effOpts]))}
+${pickerSelect('project', 'minModel', 'Minimum model', pr.hasOwnProperty('minModel') ? pr.minModel : 'inherit', inh('minModel', [[null, 'none'], ...aliases]))}
+${pickerSelect('project', 'autoModel', 'Automatic model', pr.hasOwnProperty('autoModel') ? String(pr.autoModel) : 'inherit', [['inherit', 'inherit'], ['true', 'on'], ['false', 'off']])}
+${pickerSelect('project', 'autoEffort', 'Automatic effort', pr.hasOwnProperty('autoEffort') ? String(pr.autoEffort) : 'inherit', [['inherit', 'inherit'], ['true', 'on'], ['false', 'off']])}
+<div class="row"><button class="btn" data-cmd="pickerReset" data-scope="project">Reset this project to automatic</button></div>`);
+    }
+    out.push('<h2>Models</h2>');
+    out.push(`<table class="tbl small"><thead><tr><th>Alias</th><th>Model</th><th>Status</th><th>Price in/out per 1M</th></tr></thead><tbody>${pk.catalog.map((c) => `<tr title="${esc(c.note)}"><td>${esc(c.alias)}</td><td class="mono">${esc(c.id)}</td><td>${statusTagRaw(c.status === 'verified' ? 'completed' : c.status === 'unavailable' ? 'failed' : 'waiting', c.status)}</td><td>${esc(c.price)}</td></tr>`).join('')}</tbody></table>
+<div class="small muted">verified = seen working on this account in Claude Code's logs · unverified = offered by Claude Code, not yet seen · unavailable = blocked by settings or failed in the last 24 h (the picker falls back).</div>
+<div class="row"><button class="btn" data-cmd="rescanModels">Rescan Claude Code logs</button></div>`);
+    out.push('<h2>Policy</h2>');
+    out.push(`<table class="tbl small"><thead><tr><th>Task</th>${['efficiency', 'balanced', 'quality'].map((k) => `<th>${k}${eff.preference === k ? ' ●' : ''}</th>`).join('')}</tr></thead><tbody>${pk.tiers.map((t, i) => `<tr><td>${t}</td>${['efficiency', 'balanced', 'quality'].map((k) => `<td class="mono">${pk.policy[k][i].join('·')}</td>`).join('')}</tr>`).join('')}</tbody></table>
+<div class="small muted">Classification is local and deterministic (keywords, length, agent type); no model is asked. A replacement agent after an attempt that made no progress is escalated one step. Unsupported effort levels are lowered to the nearest supported one.</div>`);
+    return out.join('');
+  }
+
   // ---------- render & events ----------
   function render() {
     if (!vm) return;
-    const body = { overview, agents, context, handoffs, brain, controls }[ui.tab] || overview;
+    const body = { overview, agents, context, handoffs, brain, models, controls }[ui.tab] || overview;
     const scroll = window.scrollY;
     app.className = '';
     app.innerHTML = header() + banners() + body();
@@ -458,7 +555,11 @@ ${chk('dashboard.statusBarEnabled', 'Status bar item', c.dashboard.statusBarEnab
       }
       render();
     } else if (d.open) post(d.open === '__config__' ? { cmd: 'openConfig' } : { cmd: 'openFile', path: d.open });
-    else if (d.cmd) post({ cmd: d.cmd });
+    else if (d.cmd) {
+      const m = { cmd: d.cmd };
+      for (const k of ['model', 'effort', 'scope']) if (d[k]) m[k] = d[k];
+      post(m);
+    }
     else if (d.task) post({ cmd: 'task', action: d.task, id: d.id });
     else if (d.table) {
       ui.tables[d.table] = !ui.tables[d.table];
@@ -488,7 +589,13 @@ ${chk('dashboard.statusBarEnabled', 'Status bar item', c.dashboard.statusBarEnab
   });
   app.addEventListener('change', (e) => {
     const el = e.target;
-    if (el.dataset.set) post({ cmd: 'setValue', key: el.dataset.set, value: Number(el.value) });
+    if (el.dataset.picker) {
+      let v = el.type === 'checkbox' ? el.checked : el.value;
+      if (v === '') v = null;
+      else if (v === 'true') v = true;
+      else if (v === 'false') v = false;
+      post({ cmd: 'pickerSet', key: el.dataset.picker, value: v, scope: el.dataset.scope });
+    } else if (el.dataset.set) post({ cmd: 'setValue', key: el.dataset.set, value: Number(el.value) });
     else if (el.dataset.setb) post({ cmd: 'setValue', key: el.dataset.setb, value: el.checked });
     else if (el.hasAttribute('data-select-project')) post({ cmd: 'selectProject', root: el.value });
   });

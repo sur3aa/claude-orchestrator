@@ -4,9 +4,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { Sandbox, MockSession } = require('../../test/helpers');
+const { Sandbox, MockSession, MECHANICS } = require('../../test/helpers');
 
 const sb = new Sandbox('ext-model');
+// Fixtures were drawn for these thresholds; the defaults are tested in the engine suite.
+sb.base = MECHANICS;
+sb.config({});
 process.env.ORCH_HOME = sb.home; // the model reads config from the sandbox home
 const M = require('../out/model');
 test.after(() => sb.cleanup());
@@ -62,12 +65,12 @@ test('view model: overview, agents, handoffs and analytics from real state', () 
 test('status bar: actual, derived and unavailable values are distinct; never a fake zero', () => {
   const { proj, s } = busyProject('Bar');
   let sbText = M.statusBar(M.buildViewModel(proj, [proj], HOOKS_ON)).text;
-  assert.match(sbText, /MAIN ≈42% \| AGENTS 2 \| ACTIVE 1 \| REPLACE 1/);
+  assert.match(sbText, /MAIN ≈42% opus \| AGENTS 2 \| ACTIVE 1 \|.*REPLACE 1/);
   // A fresh status-line reading makes it "actual".
   sb.statusline(proj, { session_id: 'sess-Bar', model: { id: 'claude-opus-5-5', display_name: 'Opus' }, context_window: { used_percentage: 42, context_window_size: 1000000 }, workspace: { project_dir: proj } });
   s.prompt();
   sbText = M.statusBar(M.buildViewModel(proj, [proj], HOOKS_ON)).text;
-  assert.match(sbText, /MAIN 42% \|/);
+  assert.match(sbText, /MAIN 42% opus \|/);
   // A project with a session but no logged usage yet shows a dash.
   const empty = sb.project('NoUsage');
   new MockSession(sb, empty, 'sess-none').start();

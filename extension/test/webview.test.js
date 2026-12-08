@@ -6,9 +6,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vmMod = require('vm');
-const { Sandbox, MockSession } = require('../../test/helpers');
+const { Sandbox, MockSession, MECHANICS } = require('../../test/helpers');
 
 const sb = new Sandbox('ext-webview');
+// Fixtures were drawn for these thresholds; the defaults are tested in the engine suite.
+sb.base = MECHANICS;
+sb.config({});
 process.env.ORCH_HOME = sb.home;
 const M = require('../out/model');
 test.after(() => sb.cleanup());
@@ -60,13 +63,17 @@ test('webview: every tab renders from real state without errors', () => {
   w.send({ type: 'vm', vm });
   assert.match(w.app.innerHTML, /Main agent/);
   assert.match(w.app.innerHTML, /≈68%/);
-  assert.match(w.app.innerHTML, /Prepare handoff/);
+  assert.match(w.app.innerHTML, /Prepare handoff/, '68% with the fixture thresholds (prepare 65%)');
+  assert.match(w.app.innerHTML, /Model <b>claude-opus-5-5<\/b>/);
   assert.doesNotMatch(w.app.innerHTML, /<b>bold<\/b>/, 'task text is escaped');
-  for (const tab of ['agents', 'context', 'handoffs', 'brain', 'controls']) {
+  for (const tab of ['agents', 'context', 'handoffs', 'brain', 'models', 'controls']) {
     w.click({ tab });
     assert.ok(w.app.innerHTML.length > 500, tab + ' rendered');
     assert.doesNotMatch(w.app.innerHTML, /undefined|NaN/, tab + ' has no undefined/NaN');
   }
+  // Models tab: main recommendation, subagent decisions, settings, availability and policy.
+  w.click({ tab: 'models' });
+  for (const re of [/Main agent/, /Subagents/, /T-0001/, /Settings \(all projects\)/, /This project only/, /Manual model override/, /Reset to automatic/, /claude-sonnet-5-5/, /Policy/, /Rescan Claude Code logs/]) assert.match(w.app.innerHTML, re);
   w.click({ tab: 'brain' });
   assert.match(w.app.innerHTML, /aria-label="agent network"/);
   w.click({ brain: 'list' });

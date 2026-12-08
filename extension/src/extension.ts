@@ -63,7 +63,7 @@ class Controller implements vscode.WebviewViewProvider {
     const root = this.root();
     if (root) add(root, '.claude/orchestrator/{state.json,statusline.json}');
     const claudeDir = path.join(P.homeDir(), '.claude');
-    add(claudeDir, 'orchestrator/config.json');
+    add(claudeDir, 'orchestrator/{config.json,models.json,main-selection.json}');
     add(claudeDir, 'settings.json');
   }
 
@@ -204,6 +204,37 @@ class Controller implements vscode.WebviewViewProvider {
         case 'checkpoint':
           if (root) this.checkpoint(root);
           break;
+        case 'pickerSet':
+          // scope 'global' (default) or 'project'; for project, value 'inherit' removes the override.
+          if (msg.scope === 'project') {
+            if (!root) return;
+            C.setProjectPicker(root, msg.key, msg.value === 'inherit' ? undefined : msg.value);
+          } else C.setValue('picker.' + msg.key, msg.value);
+          break;
+        case 'pickerReset':
+          C.resetPickerOverrides(msg.scope === 'project' ? root : null);
+          break;
+        case 'rescanModels': {
+          const r = require('../engine/lib/modelscan').scan();
+          vscode.window.showInformationMessage(`Claude Orchestrator: ${r.files} session logs scanned; models used: ${Object.keys(r.models).join(', ') || 'none'}.`);
+          break;
+        }
+        case 'applyMain': {
+          const ok = await vscode.window.showWarningMessage(
+            `Start NEW Claude Code sessions with ${msg.model}${msg.effort ? ' / ' + msg.effort + ' effort' : ''}?`,
+            { modal: true, detail: 'Writes "model" and "modelSettings.<model>.effortLevel" in ~/.claude/settings.json (a backup is made first). Sessions that are already open may keep their current model. "Restore" puts the previous values back.' },
+            'Apply'
+          );
+          if (ok !== 'Apply') return;
+          const r = require('../engine/lib/mainsettings').apply({ model: msg.model, effort: msg.effort || null });
+          vscode.window.showInformationMessage(`Claude Orchestrator: new sessions will start with ${r.applied.model}${r.applied.effort ? ' / ' + r.applied.effort : ''}. Backup: ${r.backup || 'none needed'}`);
+          break;
+        }
+        case 'restoreMain': {
+          const r = require('../engine/lib/mainsettings').restore();
+          vscode.window.showInformationMessage(r.restored ? 'Claude Orchestrator: previous model settings restored (' + r.changes.join(', ') + ').' : 'Claude Orchestrator: nothing to restore (' + (r.reason || 'values were changed since') + ').');
+          break;
+        }
       }
     } catch (e: Any) {
       vscode.window.showErrorMessage('Claude Orchestrator: ' + ((e && e.message) || e));
