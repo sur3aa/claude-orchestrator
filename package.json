@@ -4,8 +4,13 @@
   "private": true,
   "description": "Local, hook-based orchestration for Claude Code: context monitoring, subagent checkpoints, handoffs and fresh-session recovery.",
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/"
+    "test": "node --test --test-concurrency=1 test/",
+    "test:ext": "cd extension && npm test",
+    "test:vscode": "node extension/test-vscode/run-activation.js",
+    "install:dry": "node install/install.js --dry-run"
   },
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "license": "UNLICENSED"
 }
