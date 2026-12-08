@@ -73,7 +73,7 @@ test('config: toggling a project off and on leaves clean lists and keeps unknown
   C.setGlobalEnabled(true);
   C.setValue('subagents.contextHandoffPercent', 40);
   assert.equal(C.loadConfig().cfg.subagents.contextHandoffPercent, 40);
-  assert.equal(C.loadConfig().cfg.subagents.runtimeLimitMinutes, 20);
+  assert.equal(C.loadConfig().cfg.subagents.runtimeLimitMinutes, 30);
   assert.throws(() => C.setValue('monitoring.externalServices', true));
 });
 
@@ -107,13 +107,29 @@ test('store: the lock serialises concurrent processes (no lost updates)', async 
 test('monitor: window sources and levels', () => {
   const cfg = C.defaults();
   assert.deepEqual(M.windowFor('claude-opus-5-5', cfg, 100000, null), { window: 1000000, source: 'config' });
-  assert.deepEqual(M.windowFor('claude-haiku-5-5', cfg, 100000, null), { window: 200000, source: 'config' });
-  assert.equal(M.windowFor('claude-haiku-5-5', cfg, 250000, null).source, 'inferred');
+  // Documented 1M models.
+  for (const m of ['claude-fable-5-2', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5', 'claude-fable-5-2[1m]']) {
+    assert.deepEqual(M.windowFor(m, cfg, 100000, null), { window: 1000000, source: 'config' }, m);
+  }
+  // Haiku 4.5 stays 200k; unknown models use the conservative fallback, not 1M.
+  assert.deepEqual(M.windowFor('claude-haiku-4-5', cfg, 100000, null), { window: 200000, source: 'config' });
+  assert.deepEqual(M.windowFor('claude-future-9', cfg, 100000, null), { window: 200000, source: 'config' });
+  assert.deepEqual(M.windowFor(null, cfg, 100000, null), { window: 200000, source: 'config' });
+  // Evidence beats the fallback: more tokens than the window proves a bigger window.
+  assert.deepEqual(M.windowFor('claude-future-9', cfg, 250000, null), { window: 1000000, source: 'inferred' });
   assert.deepEqual(M.windowFor('claude-opus-5-5', cfg, 1, { size: 500000, model: 'claude-opus-5-5[1m]' }), { window: 500000, source: 'statusline' });
-  assert.equal(M.mainLevel(49.9, cfg.mainAgent), 'ok');
-  assert.equal(M.mainLevel(50, cfg.mainAgent), 'warning');
-  assert.equal(M.mainLevel(65, cfg.mainAgent), 'prepare');
-  assert.equal(M.mainLevel(80, cfg.mainAgent), 'critical');
+  // Main thresholds 20 / 25 / 30.
+  assert.deepEqual([cfg.mainAgent.warningPercent, cfg.mainAgent.prepareHandoffPercent, cfg.mainAgent.criticalHandoffPercent], [20, 25, 30]);
+  assert.equal(M.mainLevel(19.9, cfg.mainAgent), 'ok');
+  assert.equal(M.mainLevel(20, cfg.mainAgent), 'warning');
+  assert.equal(M.mainLevel(25, cfg.mainAgent), 'prepare');
+  assert.equal(M.mainLevel(29.9, cfg.mainAgent), 'prepare');
+  assert.equal(M.mainLevel(30, cfg.mainAgent), 'critical');
+  // 1M window: 250k tokens = prepare, before the earliest auto-compaction seen (306k).
+  assert.equal(M.mainLevel((100 * 250000) / 1000000, cfg.mainAgent), 'prepare');
+  // Subagent limits.
+  assert.equal(cfg.subagents.contextHandoffPercent, 30);
+  assert.equal(cfg.subagents.runtimeLimitMinutes, 30);
   assert.equal(M.mainLevel(null, cfg.mainAgent), 'unknown');
 });
 

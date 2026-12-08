@@ -33,7 +33,7 @@ class Sandbox {
   config(obj) {
     const d = path.join(this.home, '.claude', 'orchestrator');
     fs.mkdirSync(d, { recursive: true });
-    fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify(obj, null, 1));
+    fs.writeFileSync(path.join(d, 'config.json'), JSON.stringify({ ...(this.base || {}), ...obj }, null, 1));
   }
   advance(minutes) {
     this.clock += minutes * 60000;
@@ -104,7 +104,8 @@ class MockSession {
   agentPath(agentId) {
     return path.join(this.dir, this.sid, 'subagents', `agent-${agentId}.jsonl`);
   }
-  agentTokens(agentId, tokens, model = 'claude-haiku-5-5') {
+  // Default: a model with no documented window, so the conservative 200k fallback applies.
+  agentTokens(agentId, tokens, model = 'claude-test-agent') {
     fs.appendFileSync(this.agentPath(agentId), this.usageLine(tokens, model, true));
   }
   agentMeta(agentId, toolUseId, description) {
@@ -160,7 +161,12 @@ class MockSession {
 }
 
 const ctxText = (r) => (r && r.out && r.out.hookSpecificOutput && r.out.hookSpecificOutput.additionalContext) || '';
+/** The engine's updatedInput for an Agent call (model/effort picker), or null. */
+const updatedInput = (r) => (r && r.out && r.out.hookSpecificOutput && r.out.hookSpecificOutput.updatedInput) || null;
 const isDeny = (r) => !!(r && r.out && r.out.hookSpecificOutput && r.out.hookSpecificOutput.permissionDecision === 'deny');
 const denyText = (r) => (isDeny(r) ? r.out.hookSpecificOutput.permissionDecisionReason : '');
 
-module.exports = { Sandbox, MockSession, ctxText, isDeny, denyText, HOOK, ENGINE, T0, cleanEnv };
+// Thresholds the mechanics tests were written against (the defaults are tested separately).
+const MECHANICS = { subagents: { runtimeLimitMinutes: 20 }, mainAgent: { warningPercent: 50, prepareHandoffPercent: 65, criticalHandoffPercent: 75 } };
+
+module.exports = { Sandbox, MockSession, ctxText, isDeny, denyText, updatedInput, MECHANICS, HOOK, ENGINE, T0, cleanEnv };

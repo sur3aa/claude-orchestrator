@@ -4,13 +4,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { Sandbox, MockSession, ctxText, isDeny, denyText } = require('./helpers');
+const { Sandbox, MockSession, ctxText, isDeny, denyText, MECHANICS } = require('./helpers');
 
 const HANDOFF_REPLY = '## Original task\nx\n## Completed work\ny\n## Outstanding work\nz\n';
 
 function setup(name) {
   const sb = new Sandbox(name);
   test.after(() => sb.cleanup());
+  sb.base = MECHANICS;
+  sb.config({});
   return sb;
 }
 
@@ -23,7 +25,7 @@ test('subagent: context checkpoint → handoff → replacement → duplicate pre
   s.prompt('build it');
 
   const { pre, toolUseId } = s.spawn('Refactor the parser module', { description: 'Refactor parser' });
-  assert.equal(pre.out, null, 'first spawn is allowed with no opinion');
+  assert.ok(!isDeny(pre), 'first spawn is allowed');
   const st0 = sb.state(proj);
   const taskId = Object.keys(st0.tasks)[0];
   assert.equal(st0.tasks[taskId].status, 'spawning');
@@ -79,7 +81,7 @@ test('subagent: context checkpoint → handoff → replacement → duplicate pre
 
   // Replacement launches with the marker; a second one is refused.
   const rep = s.spawn(`[orch-task:${taskId}] Continue this task.`);
-  assert.equal(rep.pre.out, null);
+  assert.ok(!isDeny(rep.pre));
   const dup = s.spawn(`[orch-task:${taskId}] Continue this task.`);
   assert.equal(isDeny(dup.pre), true);
   assert.match(denyText(dup.pre), /already has an agent/);
@@ -208,7 +210,7 @@ test('subagent: a limit below the starting context is ignored; repeated checkpoi
   const tid = st.agents.agentbig01.taskId;
   for (let i = 2; i <= 4; i++) {
     const r = s.spawn('[orch-task:' + tid + '] Continue.');
-    assert.equal(r.pre.out, null);
+    assert.ok(!isDeny(r.pre));
     s.agentStart('agentrep0' + i, r.toolUseId);
     s.agentTokens('agentrep0' + i, 20000);
     s.agentTool('agentrep0' + i, 'Read', {});
@@ -220,7 +222,7 @@ test('subagent: a limit below the starting context is ignored; repeated checkpoi
   assert.equal(st.tasks[tid].status, 'needs_attention');
   assert.deepEqual(st.pendingReplacements, []);
   assert.match(denyText(s.spawn('[orch-task:' + tid + '] Again.').pre), /needs the user's attention/);
-  assert.equal(s.spawn('[orch-task:' + tid + '] Again. [orch-force]').pre.out, null);
+  assert.ok(!isDeny(s.spawn('[orch-task:' + tid + '] Again. [orch-force]').pre));
 });
 
 test('duplicate prevention for identical unmarked prompts, with an explicit override', () => {
@@ -229,11 +231,11 @@ test('duplicate prevention for identical unmarked prompts, with an explicit over
   const s = new MockSession(sb, proj, 'sessD');
   s.start();
   const a = s.spawn('Audit the login flow');
-  assert.equal(a.pre.out, null);
+  assert.ok(!isDeny(a.pre));
   const b = s.spawn('Audit   the login flow');
   assert.match(denyText(b.pre), /Duplicate/);
   const c = s.spawn('Audit the login flow [orch-force]');
-  assert.equal(c.pre.out, null);
+  assert.ok(!isDeny(c.pre));
 });
 
 test('main agent: thresholds, paused spawns, master handoff, fresh-session recovery', () => {
@@ -296,7 +298,7 @@ test('main agent: thresholds, paused spawns, master handoff, fresh-session recov
   assert.equal(st.master.consumedBy, 'sessMain2');
   // The new session is a fresh main agent: spawning works again.
   s2.mainTokens(30000);
-  assert.equal(s2.spawn('Next feature').pre.out, null);
+  assert.ok(!isDeny(s2.spawn('Next feature').pre));
   // Session 2 ends with an outstanding task → a new automatic checkpoint for session 3.
   s2.end();
   const s3 = new MockSession(sb, proj, 'sessMain3');
@@ -469,7 +471,7 @@ test('project exclusion: excluded project is never read or written; re-enable ke
   // The similarly named project still works.
   const o = new MockSession(sb, other, 'sessO');
   o.start();
-  assert.equal(o.spawn('Other work').pre.out, null);
+  assert.ok(!isDeny(o.spawn('Other work').pre));
   assert.ok(sb.state(other));
   // Re-enable: previous task is still there.
   sb.config({ excludedProjects: [] });

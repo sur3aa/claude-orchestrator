@@ -10,6 +10,7 @@ const H = require('./handoff');
 const M = require('./monitor');
 const T = require('./transcript');
 const P = require('./paths');
+const PK = require('./picker');
 
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
@@ -67,6 +68,7 @@ function measureMain(st, c) {
     if (!sess.context || sess.context.tokens !== m.tokens) sample(c, 'main:' + sid8(c.sid), m, { ev: c.input.hook_event_name, after: c.input.tool_name || null });
     sess.context = m;
     sess.level = M.mainLevel(m.percent, c.cfg.mainAgent);
+    if (m.model) PK.noteObserved(m.model);
   }
   return sess;
 }
@@ -81,8 +83,29 @@ function measureAgent(c, a) {
   if (m.tokens == null) return;
   if (!a.context || a.context.tokens !== m.tokens) sample(c, a.id, m, { ev: c.input.hook_event_name, after: c.input.tool_name || null });
   a.context = m;
+  if (m.model && a.modelActual !== m.model) {
+    a.modelActual = m.model;
+    verifyPick(a);
+    PK.noteObserved(m.model, a.launch && a.launch.model);
+  }
   if (a.baselinePercent == null) a.baselinePercent = m.percent;
   if (!a.peakPercent || m.percent > a.peakPercent) a.peakPercent = m.percent;
+}
+
+/** Compare what the picker asked for with what Claude Code actually ran. */
+function verifyPick(a) {
+  const p = a.pick;
+  if (!p || !p.model) return;
+  const ranAlias = PK.aliasForModelId(a.modelActual);
+  if (!a.modelActual) return;
+  if (ranAlias === p.model) {
+    p.status = ['requested', 'applied', 'explicit'].includes(p.status) ? 'verified' : p.status;
+    p.verifiedModel = a.modelActual;
+  } else {
+    p.status = 'mismatch';
+    p.verifiedModel = a.modelActual;
+    p.reasons = (p.reasons || []).concat(`Claude Code ran ${a.modelActual}, not ${p.model}`);
+  }
 }
 
 function touchMain(st, c) {
@@ -347,8 +370,10 @@ function buildRecovery(st, c) {
 function compactSummary(st) {
   const { out, lines } = outstandingLines(st, 8);
   if (!out.length && !st.pendingReplacements.length && !st.master) return null;
+  const snap = st.lastCompaction && st.lastCompaction.snapshot;
   return [
     '[Claude Orchestrator] Context was compacted. Orchestrator state for this project:',
+    snap ? `Full pre-compaction snapshot (tasks, handoffs, files): ${snap}` : '',
     out.length ? 'Outstanding tasks:' : 'No outstanding tasks.',
     ...lines,
     st.pendingReplacements.length ? `Waiting for replacement agents: ${st.pendingReplacements.join(', ')}` : '',
@@ -358,11 +383,45 @@ function compactSummary(st) {
     .join('\n');
 }
 
+/**
+ * Model/effort recommendation for the main agent. A running session's model
+ * cannot be changed by a hook, so this is only recorded (sidebar) and, when the
+ * gap is large, shown to the user once as a systemMessage (no model tokens).
+ */
+function mainPick(st, c, sess) {
+  const pc = PK.pickerConfig(c.cfg, c.root);
+  if (!pc.recommendForMain) return null;
+  const prompt = String(c.input.prompt || '');
+  if (!prompt.trim() || prompt.trim().startsWith('/')) return null;
+  const ctx = sess.context || {};
+  const current = { model: ctx.model || null, effort: ctx.effort || null };
+  const prev = sess.pick;
+  // Same prompt text again: keep the cached decision (no reclassification).
+  if (prev && prev.hash === PK.classify(prompt).hash) return null;
+  const rec = PK.recommendForMain({ cfg: c.cfg, root: c.root, prompt, current });
+  sess.pick = rec;
+  st.picker = st.picker || { decisions: [] };
+  st.picker.main = { ...rec, sessionId: c.sid };
+  if (!pc.notifyMainMismatch || rec.status !== 'recommended' || rec.gap == null) return null;
+  const big = Math.abs(rec.gap) >= 2 || (rec.tier === 3 && rec.gap < 0);
+  const key = rec.model + '/' + rec.tierName;
+  if (!big || (sess.pickNotified || []).includes(key)) return null;
+  sess.pickNotified = (sess.pickNotified || []).concat(key).slice(-10);
+  const curTxt = `${current.model || 'unknown model'}${current.effort ? ' · ' + current.effort : ''}`;
+  return `Claude Orchestrator: this looks like a ${rec.tierName} task (${rec.signals.slice(0, 3).join(', ')}). Recommended: ${rec.model}${rec.effort ? ' · ' + rec.effort + ' effort' : ''} (current: ${curTxt}). Claude Code cannot switch a running session automatically: use /model ${rec.model}${rec.effort ? ' and /effort ' + rec.effort : ''}, or "Apply to new sessions" in the sidebar.`;
+}
+
 function onUserPromptSubmit(c) {
   let msgs = [];
+  let sys = null;
   S.mutateState(c.dir, c.root, (st) => {
     const sess = touchMain(st, c);
     measureMain(st, c);
+    try {
+      sys = mainPick(st, c, sess);
+    } catch (e) {
+      sys = null;
+    }
     msgs = mainNotices(st, c, sess, 'prompt');
     if (st.pendingReplacements.length && c.cfg.subagents.autoReplace && M.levelRank(sess.level) < M.levelRank('prepare')) {
       const due = st.pendingReplacements.filter((id) => !st.replacementReminded[id] || minutesSince(st.replacementReminded[id]) > 60);
@@ -372,7 +431,9 @@ function onUserPromptSubmit(c) {
       }
     }
   });
-  return ctxOut('UserPromptSubmit', msgs);
+  const out = ctxOut('UserPromptSubmit', msgs);
+  if (!sys) return out;
+  return { ...(out || {}), systemMessage: sys };
 }
 
 function onPreToolUse(c) {
@@ -448,6 +509,7 @@ function spawnGate(c, isSub) {
   const ti = c.input.tool_input || {};
   const prompt = String(ti.prompt || '');
   let decision = null;
+  let updatedInput = null;
   S.mutateState(c.dir, c.root, (st) => {
     cleanupStaleSpawns(st);
     if (isSub) {
@@ -506,11 +568,30 @@ function spawnGate(c, isSub) {
         deps: dm ? dm[1].split(/[\s,]+/).filter(Boolean).map((x) => x.toUpperCase()) : [],
       });
     }
+    const isReplacement = !!mk && task.agentIds.length > 0;
+    let pick = null;
+    try {
+      pick = PK.decideForAgent({ cfg: c.cfg, root: c.root, ti, task, st, isReplacement });
+    } catch (e) {
+      pick = null; // the picker must never block an agent launch
+    }
+    if (pick) {
+      const r = pick.record;
+      if (!task.pick || task.pick.tier == null) task.pick = { tier: r.tier, tierName: r.tierName, signals: r.signals, hash: r.hash };
+      task.pick.model = r.model;
+      task.pick.effort = r.effort;
+      st.picker = st.picker || { decisions: [] };
+      st.picker.decisions.push({ ...r, attempt: (task.attempts || 0) + 1, title: trunc(task.title, 80) });
+      if (st.picker.decisions.length > 40) st.picker.decisions = st.picker.decisions.slice(-40);
+      if (pick.apply) updatedInput = { ...ti, ...pick.updated };
+      event(c, 'model-pick', { task: task.id, tier: r.tierName, model: r.model, effort: r.effort, status: r.status, source: r.source });
+    }
     task.status = 'spawning';
     task.attempts = (task.attempts || 0) + 1;
     task.updatedAt = iso();
     st.pendingReplacements = st.pendingReplacements.filter((x) => x !== task.id);
     st.pendingSpawns.push({
+      pick: pick ? pick.record : null,
       toolUseId: c.input.tool_use_id || null,
       taskId: task.id,
       subagentType: ti.subagent_type || 'general-purpose',
@@ -520,7 +601,11 @@ function spawnGate(c, isSub) {
       background: !!ti.run_in_background,
     });
   });
-  return decision;
+  if (decision) return decision;
+  // Supported mechanism (verified live on Claude Code 2.1.339): updatedInput without a
+  // permissionDecision changes the Agent call's model/effort and leaves permission
+  // handling to Claude Code.
+  return updatedInput ? { hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } } : null;
 }
 
 function onSubagentStart(c) {
@@ -535,10 +620,12 @@ function onSubagentStart(c) {
     if (idx < 0 && st.pendingSpawns.length === 1) idx = 0;
     let task = null;
     let parent = 'main';
+    let pick = null;
     if (idx >= 0) {
       const sp = st.pendingSpawns.splice(idx, 1)[0];
       task = st.tasks[sp.taskId];
       parent = sp.parent;
+      pick = sp.pick ? { ...sp.pick } : null;
     }
     if (!task) task = S.newTask(st, { title: (meta && meta.description) || `${c.input.agent_type || 'agent'} (not launched through a tracked Agent call)`, untracked: true });
     const prevId = task.agentIds.length ? task.agentIds[task.agentIds.length - 1] : null;
@@ -547,6 +634,22 @@ function onSubagentStart(c) {
     require('./store').ensureDir(path.dirname(a.handoffPath));
     a.description = (meta && meta.description) || task.title;
     a.replacementOf = prevId;
+    // What Claude Code says it launched the agent with (.meta.json).
+    a.launch = meta && (meta.model || meta.effort) ? { model: meta.model || null, effort: meta.effort || null } : null;
+    if (pick) {
+      if (pick.status === 'requested' && a.launch) {
+        const okModel = !pick.model || a.launch.model === pick.model;
+        const okEffort = !pick.effort || !a.launch.effort || a.launch.effort === pick.effort;
+        pick.status = okModel && okEffort ? 'applied' : 'mismatch';
+        if (!okModel || !okEffort) pick.reasons = (pick.reasons || []).concat(`Claude Code launched it with ${a.launch.model || 'inherited model'}/${a.launch.effort || 'default effort'}`);
+      }
+      a.pick = pick;
+      const d = st.picker && st.picker.decisions.slice().reverse().find((x) => x.taskId === task.id && !x.agentId);
+      if (d) {
+        d.agentId = id;
+        d.status = pick.status;
+      }
+    }
     st.agents[id] = a;
     if (prevId && st.agents[prevId]) st.agents[prevId].replacedBy = id;
     for (const h of st.handoffs) {
@@ -610,6 +713,7 @@ function onPostToolUse(c) {
       const resp = c.input.tool_response || {};
       const sp = st.pendingSpawns.find((s) => s.toolUseId && s.toolUseId === c.input.tool_use_id);
       if (sp && !resp.agentId) {
+        noteModelFailure(c, sp, JSON.stringify(resp));
         st.pendingSpawns = st.pendingSpawns.filter((s) => s !== sp);
         revertSpawn(st, sp);
       }
@@ -743,9 +847,31 @@ function onPreCompact(c) {
     measureMain(st, c);
     event(c, 'compacting', { session: c.sid, pctBefore: sess.context && sess.context.percent, trigger: c.input.trigger || null });
     if (st.master && !st.master.consumedBy) refreshMaster(st, c);
+    // Compaction keeps the session but drops detail: save the state facts to a
+    // file the compacted session is pointed at (SessionStart source=compact).
+    const snap = path.join(c.dir, 'handoffs', 'compact-snapshot.md');
+    try {
+      require('./store').ensureDir(path.dirname(snap));
+      require('./store').writeTextAtomic(
+        snap,
+        [`# Compaction snapshot — ${st.project.name}`, '', `Written ${iso()} just before Claude Code ${c.input.trigger || 'auto'}-compacted session ${c.sid}, at ${fmtPct(sess.context)} context.`, '', H.renderFacts(st), ''].join('\n')
+      );
+      st.lastCompaction = { at: iso(), sessionId: c.sid, trigger: c.input.trigger || null, pctBefore: sess.context && sess.context.percent, tokensBefore: sess.context && sess.context.tokens, snapshot: snap };
+    } catch (e) {
+      st.lastCompaction = { at: iso(), sessionId: c.sid, error: String(e.message || e) };
+    }
   });
   H.writeProjectState(c.dir, st);
   return null;
+}
+
+const MODEL_ERR_RE = /\bmodel\b[\s\S]{0,120}\b(not available|unavailable|not found|invalid|not allowed|access|denied|not supported|overloaded|rate.?limit)|\b(not available|unavailable|not allowed|not supported|rate.?limit|overloaded)\b[\s\S]{0,80}\bmodel\b/i;
+/** If an Agent launch failed because of its model, remember that (24 h) so the picker falls back. */
+function noteModelFailure(c, sp, errText) {
+  const p = sp && sp.pick;
+  if (!p || !p.model || !MODEL_ERR_RE.test(errText || '')) return;
+  PK.markUnavailable(p.model, trunc(String(errText), 200));
+  event(c, 'model-unavailable', { model: p.model, task: sp.taskId });
 }
 
 function onPostToolUseFailure(c) {
@@ -753,6 +879,7 @@ function onPostToolUseFailure(c) {
   S.mutateState(c.dir, c.root, (st) => {
     const sp = st.pendingSpawns.find((s) => s.toolUseId && s.toolUseId === c.input.tool_use_id);
     if (!sp) return false;
+    noteModelFailure(c, sp, c.input.error || JSON.stringify(c.input.tool_response || ''));
     st.pendingSpawns = st.pendingSpawns.filter((s) => s !== sp);
     revertSpawn(st, sp);
   });

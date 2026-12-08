@@ -6,12 +6,54 @@
 //   node cli.js project on|off [projectDir]  (per-project exclusion)
 //   node cli.js task cancel|complete <T-id> [projectDir]
 //   node cli.js checkpoint [projectDir]      (write the master handoff now)
+//   node cli.js picker [projectDir]          (model & effort picker settings and latest decisions)
+//   node cli.js picker set <key> <value>     (global: autoModel, autoEffort, preference, minModel, modelOverride, effortOverride, applyToSubagents)
+//   node cli.js picker project <key> <value|inherit> [projectDir]
+//   node cli.js picker reset [projectDir]    (manual overrides back to automatic; global if no dir)
+//   node cli.js models [scan]                (model availability; scan = read Claude Code's logs for models used)
+//   node cli.js pick "<task text>" [projectDir]  (dry run: what the picker would choose)
+//   node cli.js apply-main <model> [effort]  (write model + effort for NEW sessions into ~/.claude/settings.json, with backup)
+//   node cli.js restore-main                 (undo apply-main)
 const path = require('path');
 const C = require('./lib/config');
 const P = require('./lib/paths');
 const S = require('./lib/state');
 const H = require('./lib/handoff');
 const { iso } = require('./lib/util');
+const PK = require('./lib/picker');
+
+function parseVal(v) {
+  if (v === 'true' || v === 'on') return true;
+  if (v === 'false' || v === 'off') return false;
+  if (v === 'null' || v === 'auto' || v === 'none') return null;
+  if (v === 'inherit') return undefined;
+  return v;
+}
+
+function pickerStatus(root) {
+  const { cfg } = C.loadConfig();
+  const pc = PK.pickerConfig(cfg, root);
+  console.log(`picker (${root}):`);
+  for (const k of C.PICKER_KEYS) console.log(`  ${k.padEnd(17)} ${JSON.stringify(pc[k])}${pc.projectOverrides.includes(k) ? '   (project override)' : ''}`);
+  const st = S.readStateOnly(P.projectStateDir(root), root);
+  const mp = st && st.picker && st.picker.main;
+  if (mp) console.log(`main:     ${mp.status} — ${mp.tierName} task → ${mp.model}/${mp.effort} (current ${(mp.current && mp.current.model) || '?'} / ${(mp.current && mp.current.effort) || '?'})`);
+  const ds = (st && st.picker && st.picker.decisions) || [];
+  for (const d of ds.slice(-8)) {
+    const a = d.agentId && st.agents[d.agentId];
+    console.log(`  ${d.taskId} ${d.tierName} → ${d.model || 'inherited'}/${d.effort || 'default'} [${(a && a.pick && a.pick.status) || d.status}] ${d.title || ''}`);
+  }
+  const ms = require('./lib/mainsettings').status();
+  if (ms.applied) console.log(`new sessions: ${ms.applied.model}/${ms.applied.effort || 'default'} applied ${ms.at} (${ms.inEffect ? 'in effect' : 'changed since'})`);
+}
+
+function models(doScan) {
+  if (doScan) {
+    const r = require('./lib/modelscan').scan();
+    console.log(`scanned ${r.files} session logs: ${Object.entries(r.models).map(([k, v]) => k + ' ×' + v).join(', ') || 'no models found'}`);
+  }
+  for (const c of PK.availability()) console.log(`  ${c.alias.padEnd(7)} ${c.id.padEnd(18)} ${c.status.padEnd(11)} ${c.note}`);
+}
 
 const [cmd, a1, a2, a3] = process.argv.slice(2);
 const projectArg = (x) => P.normalizePath(x || process.cwd());
@@ -77,6 +119,39 @@ try {
       break;
     case 'checkpoint':
       checkpoint(projectArg(a1));
+      break;
+    case 'picker':
+      if (a1 === 'set') {
+        C.setValue('picker.' + a2, parseVal(a3));
+        pickerStatus(projectArg());
+      } else if (a1 === 'project') {
+        const root = projectArg(process.argv[6]);
+        C.setProjectPicker(root, a2, parseVal(a3));
+        pickerStatus(root);
+      } else if (a1 === 'reset') {
+        C.resetPickerOverrides(a2 ? projectArg(a2) : null);
+        pickerStatus(projectArg(a2));
+      } else pickerStatus(projectArg(a1));
+      break;
+    case 'models':
+      models(a1 === 'scan');
+      break;
+    case 'pick': {
+      const root = projectArg(a2);
+      const { cfg } = C.loadConfig();
+      const cls = PK.classify(a1 || '');
+      const ch = PK.choose({ tier: cls.tier, avail: PK.availability(), pc: PK.pickerConfig(cfg, root) });
+      console.log(`${cls.tierName} (${cls.signals.join(', ')}) → ${ch.alias}/${ch.effort}`);
+      for (const r of ch.reasons) console.log('  ' + r);
+      break;
+    }
+    case 'apply-main': {
+      const r = require('./lib/mainsettings').apply({ model: a1, effort: a2 });
+      console.log(`new sessions will start with ${r.applied.model}${r.applied.effort ? ' / ' + r.applied.effort : ''}. Backup: ${r.backup || '(no settings file existed)'}`);
+      break;
+    }
+    case 'restore-main':
+      console.log(JSON.stringify(require('./lib/mainsettings').restore()));
       break;
     default:
       console.log('usage: node cli.js status|on|off|project on|off [dir]|task cancel|complete <id> [dir]|checkpoint [dir]');

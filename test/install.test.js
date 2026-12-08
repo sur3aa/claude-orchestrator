@@ -76,3 +76,26 @@ test('install: an existing status line is never replaced; invalid settings abort
   assert.throws(() => run(sb, INSTALL), /not valid JSON/);
   assert.equal(fs.readFileSync(f, 'utf8'), '{ broken');
 });
+
+test('uninstall also restores a model/effort applied to new sessions; models are seeded from logs', () => {
+  const sb = new Sandbox('inst-model');
+  test.after(() => sb.cleanup());
+  const f = path.join(sb.home, '.claude', 'settings.json');
+  fs.writeFileSync(f, JSON.stringify(ORIGINAL, null, 2));
+  // A previous session on Opus 5.5 in some project.
+  const pd = path.join(sb.home, '.claude', 'projects', 'C--x');
+  fs.mkdirSync(pd, { recursive: true });
+  fs.writeFileSync(path.join(pd, 's.jsonl'), JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', id: 'msg_1', usage: {} } }) + '\n');
+  const out = run(sb, INSTALL);
+  assert.match(out, /models:\s+claude-opus-5-5/);
+  const CLI = path.join(__dirname, '..', 'engine', 'cli.js');
+  run(sb, CLI, ['apply-main', 'sonnet', 'medium']);
+  let s = JSON.parse(fs.readFileSync(f, 'utf8'));
+  assert.equal(s.model, 'sonnet');
+  assert.equal(s.modelSettings['claude-sonnet-5-5'].effortLevel, 'medium');
+  assert.equal(s.modelSettings['claude-opus-5-5'].effortLevel, 'high', 'other per-model settings untouched');
+  run(sb, UNINSTALL);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f, 'utf8')), ORIGINAL);
+  const models = JSON.parse(fs.readFileSync(path.join(sb.home, '.claude', 'orchestrator', 'models.json'), 'utf8'));
+  assert.ok(models.observed['claude-opus-5-5']);
+});

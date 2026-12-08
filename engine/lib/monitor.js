@@ -61,6 +61,7 @@ function measure(transcriptPath, cfg, reported) {
     source: w.source === 'statusline' ? 'actual' : 'derived',
     windowSource: w.source,
     model: u.model,
+    effort: u.effort || null,
     at: now(),
   };
 }

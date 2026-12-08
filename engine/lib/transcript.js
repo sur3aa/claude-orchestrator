@@ -24,6 +24,22 @@ function readTailLines(file, bytes) {
  * input + cache-read + cache-creation tokens (the same basis Claude Code uses).
  * Returns { tokens, model, at } or null.
  */
+// Claude Code logs each API request's output_config; its effort is the effort
+// the session really ran with (not a setting that might have been overridden).
+const EFFORT_RE = /"output_config":{[^}]*"effort":"(low|medium|high|xhigh|max)"/g;
+function lastEffort(lines, from) {
+  for (let j = Math.min(from + 3, lines.length - 1); j >= 0 && j >= from - 400; j--) {
+    const l = lines[j];
+    if (!l.includes('"output_config"')) continue;
+    let m;
+    let last = null;
+    EFFORT_RE.lastIndex = 0;
+    while ((m = EFFORT_RE.exec(l))) last = m[1];
+    if (last) return last;
+  }
+  return null;
+}
+
 function lastUsage(file) {
   if (!file) return null;
   for (const bytes of [262144, 4194304]) {
@@ -47,7 +63,7 @@ function lastUsage(file) {
       const u = m.usage;
       const tokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
       if (tokens <= 0) continue;
-      return { tokens, model: m.model || null, at: o.timestamp || null };
+      return { tokens, model: m.model || null, at: o.timestamp || null, effort: lastEffort(r.lines, i) };
     }
     if (r.size <= bytes) break;
   }

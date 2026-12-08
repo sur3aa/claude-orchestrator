@@ -41,6 +41,16 @@ function main(argv) {
     fs.copyFileSync(settingsPath, path.join(dir, `settings.json.pre-orchestrator-uninstall-${new Date().toISOString().replace(/[:.]/g, '-')}`));
     writeJsonAtomic(settingsPath, next, { backup: false });
   }
+  // A model/effort the sidebar applied to new sessions is put back as it was.
+  try {
+    const MS = require('../engine/lib/mainsettings');
+    if (MS.status().applied) {
+      const rr = MS.restore();
+      console.log(rr.restored ? '  - restored model/effort settings changed by "Apply to new sessions": ' + rr.changes.join(', ') : '  (applied model settings were changed by you since; left as they are)');
+    }
+  } catch (e) {
+    console.log('  ! could not restore applied model settings: ' + e.message);
+  }
   if (argv.includes('--extension')) spawnSync('code', ['--uninstall-extension', 'local.claude-orchestrator'], { shell: true, stdio: 'inherit' });
   console.log('Uninstalled. State, handoffs and config were kept.');
 }

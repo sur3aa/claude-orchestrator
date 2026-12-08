@@ -11,7 +11,7 @@ const DEFAULTS = Object.freeze({
   excludedProjects: [],
   includedProjects: [],
   subagents: {
-    runtimeLimitMinutes: 20,
+    runtimeLimitMinutes: 30,
     contextWarningPercent: 25,
     contextHandoffPercent: 30,
     autoReplace: true,
@@ -19,15 +19,51 @@ const DEFAULTS = Object.freeze({
     maxAttemptsPerTask: 4,
   },
   mainAgent: {
-    warningPercent: 50,
-    prepareHandoffPercent: 65,
-    criticalHandoffPercent: 75,
+    // Claude Code auto-compacts 1M-window sessions at roughly 300-600k tokens
+    // (observed 306k-607k in this account), so the handoff must be ready before 30%.
+    warningPercent: 20,
+    prepareHandoffPercent: 25,
+    criticalHandoffPercent: 30,
   },
   // Context window per model id, used to turn real token counts into a
   // percentage when Claude Code has not reported the window itself.
+  // Documented windows (Anthropic model table, Nov 2026). "default" is the
+  // conservative fallback for any model not listed: never 1M without evidence.
+  // A window is raised automatically only when a session's real token count
+  // exceeds it (evidence), and replaced by Claude Code's own report when the
+  // status line runs.
   contextWindows: {
     default: 200000,
+    'claude-fable-5-2': 1000000,
+    'claude-fable-5-1': 1000000,
+    'claude-fable-5': 1000000,
+    'claude-mythos-5-2': 1000000,
+    'claude-mythos-5-1': 1000000,
     'claude-opus-5-5': 1000000,
+    'claude-opus-5': 1000000,
+    'claude-opus-4-8': 1000000,
+    'claude-opus-4-7': 1000000,
+    'claude-opus-4-6': 1000000,
+    'claude-sonnet-5-5': 1000000,
+    'claude-sonnet-5': 1000000,
+    'claude-sonnet-4-6': 1000000,
+    'claude-haiku-5-5': 1000000,
+    'claude-haiku-4-5': 200000,
+  },
+  // Automatic model & effort picker (engine/lib/picker.js).
+  picker: {
+    autoModel: true,
+    autoEffort: true,
+    preference: 'balanced', // efficiency | balanced | quality
+    minModel: null, // haiku | sonnet | opus | fable
+    modelOverride: null, // manual model for every subagent (and the main recommendation)
+    effortOverride: null, // manual effort: low | medium | high | xhigh | max
+    applyToSubagents: true,
+    respectExplicit: true, // keep a model/effort the Agent call already names
+    escalateOnStuck: true,
+    recommendForMain: true,
+    notifyMainMismatch: true,
+    projects: {}, // per-project overrides, keyed by normalised project path
   },
   recovery: {
     enabled: true,
@@ -155,7 +191,9 @@ function removeListEntry(listName, entry) {
 /** Set a numeric/boolean setting by dotted key, e.g. "subagents.contextHandoffPercent". */
 function setValue(dotted, value) {
   const parts = String(dotted).split('.');
-  const allowed = ['subagents', 'mainAgent', 'recovery', 'analytics', 'dashboard', 'contextWindows', 'defaultProjectEnabled'];
+  const allowed = ['subagents', 'mainAgent', 'recovery', 'analytics', 'dashboard', 'contextWindows', 'defaultProjectEnabled', 'picker'];
+  if (parts[0] === 'picker' && parts[1] === 'projects') throw new Error('use setProjectPicker for project overrides');
+  if (parts[0] === 'picker') validatePicker(parts[1], value);
   if (!allowed.includes(parts[0])) throw new Error('setting not editable: ' + dotted);
   return updateConfig((c) => {
     let o = c;
@@ -167,7 +205,55 @@ function setValue(dotted, value) {
   });
 }
 
+const PICKER_ENUMS = {
+  preference: ['efficiency', 'balanced', 'quality'],
+  minModel: [null, 'haiku', 'sonnet', 'opus', 'fable'],
+  modelOverride: [null, 'haiku', 'sonnet', 'opus', 'fable'],
+  effortOverride: [null, 'low', 'medium', 'high', 'xhigh', 'max'],
+};
+function validatePicker(key, value) {
+  if (PICKER_ENUMS[key]) {
+    if (!PICKER_ENUMS[key].includes(value)) throw new Error(`invalid ${key}: ${value}`);
+  } else if (typeof value !== 'boolean') throw new Error(`${key} must be true or false`);
+}
+const PICKER_KEYS = ['autoModel', 'autoEffort', 'preference', 'minModel', 'modelOverride', 'effortOverride', 'applyToSubagents'];
+/**
+ * Project-specific picker override. value undefined removes it (the project
+ * inherits the global setting); null is an explicit "automatic" for
+ * modelOverride/effortOverride/minModel, which beats a global override.
+ */
+function setProjectPicker(root, key, value) {
+  if (!PICKER_KEYS.includes(key)) throw new Error('not a project picker setting: ' + key);
+  if (value !== undefined) validatePicker(key, value);
+  return updateConfig((c) => {
+    const k = P.pathKey(root);
+    c.picker.projects = c.picker.projects || {};
+    const o = { ...(c.picker.projects[k] || {}) };
+    if (value === undefined) delete o[key];
+    else o[key] = value;
+    if (Object.keys(o).length) c.picker.projects[k] = o;
+    else delete c.picker.projects[k];
+  });
+}
+/** "Reset to automatic": drop manual overrides globally, or for one project. */
+function resetPickerOverrides(root) {
+  return updateConfig((c) => {
+    if (root) {
+      const k = P.pathKey(root);
+      // Explicit "automatic" for this project, even if a global override exists.
+      c.picker.projects = c.picker.projects || {};
+      c.picker.projects[k] = { ...(c.picker.projects[k] || {}), modelOverride: null, effortOverride: null };
+    } else {
+      c.picker.modelOverride = null;
+      c.picker.effortOverride = null;
+    }
+  });
+}
+
 module.exports = {
+  PICKER_KEYS,
+  setProjectPicker,
+  resetPickerOverrides,
   DEFAULTS,
   defaults,
   deepMerge,

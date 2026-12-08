@@ -68,15 +68,25 @@ function main(argv) {
   }
   if (changes.length) writeJsonAtomic(settingsPath, next, { backup: false });
   if (!cfgExists) C.updateConfig(() => undefined);
-  if (argv.includes('--extension')) installExtension();
+  try {
+    // Seed the picker with the models this account has really used (read-only scan of Claude Code's logs).
+    const sc = require('../engine/lib/modelscan').scan();
+    console.log(`models:   ${Object.keys(sc.models).join(', ') || 'none seen yet'} (from ${sc.files} session logs)`);
+  } catch (e) {
+    console.log('models:   scan skipped (' + e.message + ')');
+  }
+  if (argv.includes('--extension')) installExtension(argv.includes('--build'));
   console.log('\nInstalled. Start a new Claude Code session (or reload VS Code) to activate the hooks.');
   return { changes, backup };
 }
 
-function installExtension() {
+function installExtension(build) {
   const ext = path.join(__dirname, '..', 'extension');
-  const pk = spawnSync('npm', ['run', 'package'], { cwd: ext, shell: true, stdio: 'inherit' });
-  if (pk.status !== 0) throw new Error('extension packaging failed');
+  // The prebuilt VSIX is used as-is; --build repackages it first (downloads @vscode/vsce via npx).
+  if (build || !fs.existsSync(path.join(ext, 'claude-orchestrator.vsix'))) {
+    const pk = spawnSync('npm', ['run', 'package'], { cwd: ext, shell: true, stdio: 'inherit' });
+    if (pk.status !== 0) throw new Error('extension packaging failed');
+  }
   const inst = spawnSync('code', ['--install-extension', path.join(ext, 'claude-orchestrator.vsix'), '--force'], { shell: true, stdio: 'inherit' });
   if (inst.status !== 0) throw new Error('code --install-extension failed');
 }
