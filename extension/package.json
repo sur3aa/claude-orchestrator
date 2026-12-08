@@ -1,0 +1,72 @@
+{
+  "name": "claude-orchestrator",
+  "displayName": "Claude Orchestrator",
+  "description": "Local sidebar and status bar for Claude Code orchestration: agents, context, handoffs and recovery. Reads local files only; makes no AI calls.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "claudeOrchestrator",
+          "title": "Claude Orchestrator",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "claudeOrchestrator": [
+        {
+          "type": "webview",
+          "id": "claudeOrchestrator.dashboard",
+          "name": "Dashboard"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "claudeOrchestrator.open",
+        "title": "Claude Orchestrator: Open Dashboard"
+      },
+      {
+        "command": "claudeOrchestrator.refresh",
+        "title": "Claude Orchestrator: Refresh"
+      },
+      {
+        "command": "claudeOrchestrator.toggleGlobal",
+        "title": "Claude Orchestrator: Turn Orchestration On/Off"
+      },
+      {
+        "command": "claudeOrchestrator.toggleProject",
+        "title": "Claude Orchestrator: Turn Orchestration On/Off for This Project"
+      },
+      {
+        "command": "claudeOrchestrator.checkpoint",
+        "title": "Claude Orchestrator: Write Master Handoff Now"
+      }
+    ]
+  },
+  "scripts": {
+    "copy-engine": "node scripts/copy-engine.js",
+    "compile": "npm run copy-engine && tsc -p .",
+    "test": "npm run compile && node --test test/",
+    "package": "npm run compile && npx --yes @vscode/vsce@3 package --allow-missing-repository --skip-license -o claude-orchestrator.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.90.0",
+    "typescript": "^5.6.0"
+  }
+}
