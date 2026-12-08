@@ -20,13 +20,15 @@ C:\dev\claude-orchestrator
   docs/design.md     design record
 ```
 
-## Install (only after you approve)
+## Install
 
 ```powershell
 cd C:\dev\claude-orchestrator
 node install\install.js --dry-run       # shows every change; writes nothing
-node install\install.js --extension     # backs up settings.json, adds hooks + status line, installs the extension
+node install\install.js --extension     # backs up settings.json, adds hooks + status line, installs the prebuilt extension
 ```
+
+`--extension` installs the prebuilt `extension\claude-orchestrator.vsix`. Add `--build` to repackage it first (downloads `@vscode/vsce` through npx).
 
 The installer:
 
@@ -63,6 +65,7 @@ Your home folder, drive roots, missing folders and `~/.claude` itself are never 
   - **Context** (charts, spikes and timeline; each chart has a data table)
   - **Handoffs** (view or open documents)
   - **Brain** (network view or compact list)
+  - **Models** (model & effort picker: main-agent recommendation, subagent decisions with *verified* status, settings, project overrides, model availability, policy)
   - **Controls**
 - **Status bar:** shows something like `MAIN ≈42% | AGENTS 3 | ACTIVE 2 | HANDOFF READY`. Click it to open the sidebar.
 - **Controls tab:**
@@ -76,15 +79,17 @@ Your home folder, drive roots, missing folders and `~/.claude` itself are never 
 ### What happens automatically
 
 1. **Each subagent** gets the checkpoint rules when it starts.
-2. **When a subagent passes its limit** (20 min or 30% context by default), its next tool call is refused with `ORCHESTRATOR CHECKPOINT`. It may make up to 6 read-only calls. Its final reply becomes its handoff (`T-xxxx-<agent>-handoff.md`). If it doesn't write one, the engine asks once, then writes an automatic handoff from what it knows.
+2. **When a subagent passes its limit** (30 min or 30% context by default), its next tool call is refused with `ORCHESTRATOR CHECKPOINT`. It may make up to 6 read-only calls. Its final reply becomes its handoff (`T-xxxx-<agent>-handoff.md`). If it doesn't write one, the engine asks once, then writes an automatic handoff from what it knows.
 3. **The main agent is told** to launch exactly one replacement for each checkpointed task, with a prompt starting `[orch-task:T-xxxx]`. A Stop hook enforces this once per task.
 4. **The replacement** automatically receives a brief: the original task, every earlier handoff, and the rule not to redo verified work.
 5. **Duplicate launches are refused.** That covers a second agent for a task that is still running, relaunching a completed task, and an identical prompt while it is running. Adding `[orch-force]` overrides this.
 6. **After 4 agents on one task** (`maxAttemptsPerTask`), the task is marked *needs attention* instead of looping.
 7. **Main agent thresholds:**
-   - at 50% it gets a single warning.
-   - at 65% new subagent launches are paused. It's told to let running agents finish, then reply with master-handoff notes. The engine saves those notes and adds tasks, agents, handoffs and files to them.
-   - at 75% the reminders get more frequent.
+   - at 20% it gets a single warning.
+   - at 25% new subagent launches are paused. It's told to let running agents finish, then reply with master-handoff notes. The engine saves those notes and adds tasks, agents, handoffs and files to them.
+   - at 30% the reminders get more frequent.
+   - These are low on purpose: Claude Code auto-compacts 1M-window sessions at roughly 300–600k tokens (306k–607k observed in this account), so a handoff at 65% would never happen.
+   - **Before any compaction** (automatic or `/compact`), the PreCompact hook writes `handoffs/compact-snapshot.md` (tasks, agents, handoffs, files) and refreshes an open master handoff. The compacted session is pointed at that snapshot, so task state is not silently lost.
    - When the handoff is ready and no agents are running, Claude Code and VS Code both tell you to start a fresh session.
 8. **A fresh session** (startup or `/clear`) in that project loads the unused master handoff and is told to report: recovery result, previous status, outstanding tasks, active agents and its first actions. A session that ended without a handoff gets an automatic checkpoint, and running agents from it are marked *interrupted* and queued for replacement.
 
@@ -116,7 +121,7 @@ A handoff is loaded only once. Later sessions just get a short list of outstandi
 | Value | Status | Source |
 |---|---|---|
 | Main-agent context **tokens** | **Real** | API-reported usage of the latest request in Claude Code's session log (input + cache read + cache creation) |
-| Main-agent context **%** | **Actual** in terminal sessions with the status line (Claude Code reports the window size). **Derived (≈)** in the VS Code panel | tokens ÷ window. The VS Code panel does not run the status line, so the window comes from earlier status-line readings or from config: `claude-opus-5-5` = 1,000,000, others 200,000 |
+| Main-agent context **%** | **Actual** in terminal sessions with the status line (Claude Code reports the window size). **Derived (≈)** in the VS Code panel | tokens ÷ window. The VS Code panel does not run the status line, so the window comes from earlier status-line readings or from config: 1,000,000 for the documented 1M models (Fable 5.x, Opus 5.5/5/4.x, Sonnet 5.5/5/4.6, Haiku 5.5), 200,000 for Haiku 4.5 and for any model not listed |
 | Subagent tokens | **Real** | Each subagent's own log (`<session>/subagents/agent-<id>.jsonl`) |
 | Subagent % | **Derived (≈)** | tokens ÷ configured window. Claude Code never reports a window size for subagents. Readings lag by one tool call, because the agent's first token count is written to its log only after its first tool call |
 | Runtime, tool calls, files changed by Write/Edit | **Real** | Hook events |
@@ -126,9 +131,9 @@ A handoff is loaded only once. Later sessions just get a short list of outstandi
 
 In the UI, `42%` means actual, `≈42%` means derived from real tokens and an assumed window, and `—` means unavailable. An unavailable value is never shown as 0.
 
-**Check the window sizes.** If the context window of a model you use isn't 200k (or 1M for Opus 5.5), set it under `contextWindows` in the config. Otherwise every percentage for that model is off. A window is raised automatically if a session goes past it.
+**Window sizes.** The 1M entries come from Anthropic's model table, and are consistent with this account's logs (Opus 5.5 sessions reached 781k tokens; Fable 5.2 218k). A model that isn't listed gets the conservative 200,000 fallback, never 1M without evidence. A window is raised only when a session's real token count goes past it.
 
-**Subagent baseline.** A fresh subagent already uses about 35–40k tokens before doing anything. On a 200k-window model, the default 30% limit leaves only about 22k tokens of working room. If an agent *starts* above the limit, only the runtime limit applies to it.
+**Subagent baseline.** A fresh subagent already uses about 35–40k tokens before doing anything: about 4% of a 1M window, so the 30% checkpoint leaves plenty of working room. If an agent *starts* above the limit, only the runtime limit applies to it.
 
 ## Cost and resource use (measured)
 
@@ -146,6 +151,45 @@ In the UI, `42%` means actual, `≈42%` means derived from real tokens and an as
   - idle CPU is effectively zero.
 - **Disk:** about 35 KB of state per project. Analytics are append-only and rotate at 2 MB; old finished tasks are archived after 150.
 
+## Model & Effort Picker
+
+The picker chooses a model and reasoning effort for each task, locally, without asking any model. It classifies the task text with keywords, length and agent type, then applies a policy.
+
+| Task | Prefer efficiency | Balanced (default) | Maximum quality |
+|---|---|---|---|
+| simple: lookups, explanations, typos, small edits | haiku · low | haiku · low | sonnet · low |
+| medium: features, normal debugging, reviews, research | sonnet · low | sonnet · medium | opus · medium |
+| complex: architecture, refactors, hard debugging, audits | sonnet · high | opus · high | opus · xhigh |
+| critical: security, production incidents, data migrations | opus · high | fable · high | fable · xhigh |
+
+`max` effort is never chosen automatically. Read-only helper agents (Explore, docs and web lookups) are capped low. Plan agents count as at least complex. A question *about* a sensitive topic ("where is the auth secret loaded?") is not a security change, so it's capped at medium.
+
+### What is automatic, and what Claude Code doesn't allow
+
+| Who | What happens | Status shown |
+|---|---|---|
+| **Subagents** | **Applied automatically.** The orchestrator's PreToolUse hook sets `model` and `effort` on the Agent call (`updatedInput`, verified live on Claude Code 2.1.339). It never touches permissions. | *requested* → *applied* (the agent's `.meta.json`) → **verified** (the agent's own log shows that model). *not applied* if Claude Code ran something else. |
+| **Replacement agents** | Same task classification. **Escalated one step** if an earlier agent on the task ended without a usable handoff (it made no progress). | as above, with the reason |
+| **Main agent (running session)** | **Recommended only.** No hook can change the model or effort of a session that is already running. When the gap is large, you see one message ("Recommended: haiku · low … use /model haiku"); it costs no tokens. | *recommended* or *matches* |
+| **Main agent (new sessions)** | Optional and user-initiated: **Apply to new sessions** in the Models tab writes `model` and `modelSettings.<model>.effortLevel` to `~/.claude/settings.json` (backed up first). **Restore previous** puts the old values back. Uninstalling also restores them. | *in effect* / *changed since* |
+
+- **Not changed automatically:** a model or effort the Agent call already names (you or a skill asked for it), and fork agents (Claude Code ignores a model for them).
+- **Model availability:**
+  - *verified*: seen working in this account's Claude Code logs. Install scans them, and so does **Rescan**.
+  - *unverified*: offered by Claude Code but not yet seen.
+  - *unavailable*: blocked by `availableModels`, or a launch failed with a model error in the last 24 h. The picker then falls back to the next stronger available model, else the next weaker.
+- **Effort support:** an effort level a model doesn't support is lowered to the nearest supported one. Unknown models get no effort setting.
+- **Cost:** classification runs once per task. Replacements reuse it, and a repeated prompt uses the cached result.
+
+**Controls (Models tab):**
+- automatic model ON/OFF and automatic effort ON/OFF
+- preference: efficiency, balanced or quality
+- minimum model
+- manual model override and manual effort override (they win until you press **Reset to automatic**)
+- apply to subagents
+
+**This project only** overrides any of these for the open folder. *inherit* uses the global value; *automatic* beats a global override for that project. The CLI covers the same controls: `node engine\cli.js picker | picker set <key> <value> | picker project <key> <value|inherit> | picker reset | models [scan] | pick "<text>" | apply-main <model> [effort] | restore-main`.
+
 ## Switches
 
 - **Global OFF:** every hook exits immediately after reading `config.json`. There's no monitoring, no handoffs and no recovery, and nothing is written. The hooks stay registered, so turning it back on needs no reinstall. Node still starts for each hook, about 40 ms. Run `uninstall.js` for a true zero.
@@ -159,11 +203,15 @@ In the UI, `42%` means actual, `≈42%` means derived from real tokens and an as
 - **Agents can't write under `.claude/` without a permission prompt.** That's why handoffs are taken from the agents' replies instead of file writes.
 - **Context injected after a tool call is sometimes treated cautiously by the model**, like content inside a tool result. The trusted channels are used for everything that matters: subagent start, prompt submit and Stop.
 - **The VS Code chat panel doesn't show Claude Code's status line.** The VS Code status bar item replaces it there.
+- **A running session's model can't be switched by a hook.** The main agent gets a recommendation; `/model`, `/effort` or *Apply to new sessions* change it. Subagent models are applied automatically.
+- **Task classification is keyword-based.** It is cheap and predictable, but it can misjudge a task. Overrides and the minimum-model setting are there for that, and an agent that makes no progress is escalated.
+- **Rate limits are not visible to hooks.** A launch that fails with a model or rate-limit error marks that model unavailable for 24 h, and the picker falls back.
+- **A subagent's `.meta.json` is completed by Claude Code after it starts.** So *applied* may show only once the agent stops; *verified* comes from the agent's own log.
 
 ## Tests
 
 ```powershell
-npm test                                   # engine + installer: 31 tests
+npm test                                   # engine, picker + installer: 45 tests
 cd extension; npm test                     # view model + webview render: 6 tests
 node test-vscode\run-activation.js         # real VS Code activation in an isolated instance
 node test-vscode\preview.js <outDir>       # PNG screenshots of every tab (headless Edge)

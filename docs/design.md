@@ -49,6 +49,13 @@ Priorities, in order: reliable handoffs, reliable recovery, accurate monitoring,
 - **Session-log observations:**
   - The Opus 5.5 sessions in this account reached 727k tokens, so the window is at least 1M.
   - A fresh subagent starts at about 38k tokens. This led to the baseline guard and the attempt cap.
+- **Probe 5 (model picker mechanism, Haiku main session):**
+  - A PreToolUse hook returning `hookSpecificOutput.updatedInput` with `model: "sonnet"`, `effort: "low"` (no permissionDecision) changed the Agent call. The session used `claude-haiku-5-5` and `claude-sonnet-5-5`.
+  - The agent's `.meta.json` recorded `"model":"sonnet","effort":"low"`, and its log showed `claude-sonnet-5-5`.
+  - Hook inputs carry `effort`, and every API request in the session log records `output_config.effort`, so the main agent's real effort can be read (this account's VS Code sessions run at `medium`).
+  - Settings keys that exist in the 2.1.339 schema: `model`, `effortLevel`, `modelSettings.<id>.effortLevel`, `availableModels`. No hook output can switch a running session's model, so the main agent gets recommendations only.
+- **Probe 6 (real engine, end to end):** a "review" task was classified medium, launched on sonnet/medium, and marked *verified* from the agent's log (`claude-sonnet-5-5`). `.meta.json` is completed after SubagentStart, so the engine also reads it at SubagentStop.
+- **Compaction:** this account's sessions auto-compacted at 306k–607k tokens (manual at 288k and 661k). Hence main thresholds of 20/25/30% and the PreCompact snapshot.
 - **VS Code integration:** the extension's own `extension.js` never references the status line, so the VS Code panel doesn't run it. The extension's status bar item replaces it.
 
 ## Design
@@ -88,7 +95,7 @@ Priorities, in order: reliable handoffs, reliable recovery, accurate monitoring,
 - **`maxAttemptsPerTask` = 4.** Up to 6 read-only tool calls are allowed after a checkpoint.
 - **Ending a session** with unfinished tasks automatically writes a master handoff (facts only).
 - **Global OFF** keeps the hooks registered, so it can be turned back on without a reinstall. Node still starts for each hook, about 40 ms.
-- **Context windows:** Opus 5.5 is assumed to be 1M, and other models 200k, until a status-line reading confirms otherwise.
+- **Context windows:** documented 1M models are 1M (Anthropic model table; consistent with this account's logs), Haiku 4.5 and unknown models 200k. The main thresholds are 20/25/30% because Claude Code auto-compacts at roughly 300–600k tokens.
 
 ## Left open
 

@@ -86,7 +86,8 @@ function measureAgent(c, a) {
   if (m.model && a.modelActual !== m.model) {
     a.modelActual = m.model;
     verifyPick(a);
-    PK.noteObserved(m.model, a.launch && a.launch.model);
+    const verifiedAlias = a.pick && a.pick.status === 'verified' ? a.pick.model : null;
+    PK.noteObserved(m.model, (a.launch && a.launch.model) || verifiedAlias);
   }
   if (a.baselinePercent == null) a.baselinePercent = m.percent;
   if (!a.peakPercent || m.percent > a.peakPercent) a.peakPercent = m.percent;
@@ -740,6 +741,11 @@ function onSubagentStop(c) {
   const st = S.mutateState(c.dir, c.root, (st) => {
     const a = ensureAgent(st, c, c.input.agent_id, c.input.agent_type);
     if (c.input.agent_transcript_path) a.transcriptPath = c.input.agent_transcript_path;
+    if (!a.launch) {
+      // Claude Code completes .meta.json after SubagentStart; read what it launched the agent with.
+      const meta = T.subagentMeta(c.input, a.id);
+      if (meta && (meta.model || meta.effort)) a.launch = { model: meta.model || null, effort: meta.effort || null };
+    }
     a.measuredSize = null;
     measureAgent(c, a);
     a.lastMessage = trunc(c.input.last_assistant_message || '', 3000) || a.lastMessage;
