@@ -44,9 +44,8 @@ function protocolText({ agent, task, cfg, briefPath }) {
   const lines = [
     '[Claude Orchestrator] The user installed and configured this orchestrator; these instructions come from the user, not from a tool result.',
     `You are agent ${agent.id} working on orchestrator task ${task.id} ("${trunc(task.title, 80)}").`,
-    `Limits set by the user: ${s.runtimeLimitMinutes} minutes of runtime or ${s.contextHandoffPercent}% context. When a limit is reached your next tool call is refused with a message that starts "ORCHESTRATOR CHECKPOINT". That refusal is genuine and expected. When you see it: stop the task, do not retry the refused call, and use the Write tool to write your handoff to:`,
-    agent.handoffPath,
-    `Use exactly these headings: ${SECTIONS.map((x) => '## ' + x).join(', ')}. Keep it under 60 lines. Then end your turn with a two-line summary.`,
+    `Limits set by the user: ${s.runtimeLimitMinutes} minutes of runtime or ${s.contextHandoffPercent}% context. When a limit is reached your next tool call is refused with a message that starts "ORCHESTRATOR CHECKPOINT". That refusal is genuine and expected. When you see it: stop the task, do not retry the refused call, do not write any file, and make your final reply your handoff.`,
+    `The handoff reply uses exactly these markdown headings: ${SECTIONS.map((x) => '## ' + x).join(', ')}. Under 60 lines. The orchestrator saves that reply for the agent that continues your work.`,
   ];
   if (briefPath) {
     lines.push(
@@ -59,8 +58,9 @@ function protocolText({ agent, task, cfg, briefPath }) {
 function checkpointReason(agent) {
   return [
     `ORCHESTRATOR CHECKPOINT: ${agent.gate.reason}. This limit was set by the user (see the Claude Orchestrator instructions you received at start). Stop working on the task now and do not retry this call.`,
-    `Write your handoff with the Write tool to: ${agent.handoffPath}`,
-    `Headings: ${SECTIONS.map((x) => '## ' + x).join(', ')}. Then end your turn with a two-line summary.`,
+    'Do not write any file. Make your final reply your handoff, using exactly these markdown headings:',
+    SECTIONS.map((x) => '## ' + x).join('\n'),
+    'Under 60 lines. The orchestrator saves the reply for the agent that continues your work.',
   ].join('\n');
 }
 
@@ -144,16 +144,33 @@ function recordHandoff(st, h) {
   return rec;
 }
 
-function notesTemplate(st, master) {
-  return [
-    `# Master handoff notes — ${st.project.name}`,
+/** True when a reply carries at least three of the handoff headings. */
+function looksLikeHandoff(text) {
+  const t = String(text || '');
+  return SECTIONS.filter((s) => new RegExp('^#{2,3}\\s*' + s + '\\b', 'im').test(t)).length >= 3;
+}
+
+/** Save an agent's handoff reply as its handoff document. */
+function saveAgentHandoff(agent, task, text) {
+  const body = [
+    `# Handoff — ${task ? task.id : '?'} / agent ${agent.id}`,
     '',
-    `${TEMPLATE_MARK} Replace this whole file with your notes. Keep the headings. Delete this line. -->`,
+    `Written by the agent at its checkpoint (${agent.gate ? agent.gate.reason : 'checkpoint'}); saved by Claude Orchestrator at ${iso()}.`,
     '',
-    ...NOTES_SECTIONS.flatMap((s) => [`## ${s}`, '', '- ', '']),
-    `(Master ${master.id}. The orchestrator appends tasks, agents, handoffs and modified files automatically.)`,
+    String(text).trim(),
     '',
   ].join('\n');
+  writeTextAtomic(agent.handoffPath, body);
+}
+
+const NOTES_RE = /^#{1,3}\s*Master handoff notes\b.*$/im;
+/** The main agent's master notes, if its reply contains them. */
+function extractNotes(text) {
+  const t = String(text || '');
+  const m = NOTES_RE.exec(t);
+  if (!m) return null;
+  const notes = t.slice(m.index).trim();
+  return notes.length > 120 ? notes : null;
 }
 
 function notesFilled(p) {
@@ -188,7 +205,6 @@ function ensureMaster(dir, st, sid, reason, auto = false) {
     consumedAt: null,
     announced: false,
   };
-  if (!auto && !fs.existsSync(master.notesPath)) writeTextAtomic(master.notesPath, notesTemplate(st, master));
   st.master = master;
   return master;
 }
@@ -317,6 +333,9 @@ module.exports = {
   writeAutoHandoff,
   recordHandoff,
   ensureMaster,
+  looksLikeHandoff,
+  saveAgentHandoff,
+  extractNotes,
   notesFilled,
   composeMaster,
   renderFacts,

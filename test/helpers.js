@@ -151,8 +151,8 @@ class MockSession {
     this.run('PreToolUse', { tool_name: tool, tool_input: toolInput });
     return this.run('PostToolUse', { tool_name: tool, tool_input: toolInput, tool_response: {} });
   }
-  stop(stopHookActive = false, background = []) {
-    return this.run('Stop', { stop_hook_active: stopHookActive, last_assistant_message: 'ok', background_tasks: background });
+  stop(stopHookActive = false, background = [], lastMessage = 'ok') {
+    return this.run('Stop', { stop_hook_active: stopHookActive, last_assistant_message: lastMessage, background_tasks: background });
   }
   end(reason = 'exit') {
     return this.run('SessionEnd', { reason });

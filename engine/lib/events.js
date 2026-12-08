@@ -81,6 +81,7 @@ function measureAgent(c, a) {
   if (m.tokens == null) return;
   if (!a.context || a.context.tokens !== m.tokens) sample(c, a.id, m, { ev: c.input.hook_event_name, after: c.input.tool_name || null });
   a.context = m;
+  if (a.baselinePercent == null) a.baselinePercent = m.percent;
   if (!a.peakPercent || m.percent > a.peakPercent) a.peakPercent = m.percent;
 }
 
@@ -192,9 +193,8 @@ function prepareText(c, st, sess, master) {
     `[Claude Orchestrator] Main-agent context is ${fmtPct(sess.context)} (${lv === 'critical' ? `CRITICAL threshold ${m.criticalHandoffPercent}%` : `prepare-handoff threshold ${m.prepareHandoffPercent}%`}).`,
     '1. Do not start new subagents or large new work; new Agent calls are paused.',
     `2. Let running subagents finish (${active} active) and collect their results. Do not assume unfinished agents have completed.`,
-    `3. Write the master handoff notes now with the Write tool to: ${master.notesPath}`,
-    '   Replace the template and keep its headings (project overview, current objectives, completed work, important decisions, outstanding problems, next recommended actions). Under 80 lines. Tasks, agents, handoffs and modified files are appended automatically.',
-    '4. Then tell the user the checkpoint is complete and that they can start a fresh Claude Code session, which will recover automatically.',
+    '3. When the subagents are done, reply to the user with the master handoff notes. Start the reply with the line "## Master handoff notes", then use these headings: ' + H.NOTES_SECTIONS.map((x) => '### ' + x).join(', ') + '. Under 80 lines. Do not write a file: the orchestrator saves that reply (to ' + master.notesPath + ') and appends tasks, agents, handoffs and modified files automatically.',
+    '4. End that reply by telling the user the checkpoint is complete and that they can start a fresh Claude Code session, which will recover automatically.',
   ].join('\n');
 }
 
@@ -410,7 +410,13 @@ function subagentGate(c, tool) {
     const runMin = minutesSince(a.startedAt);
     const pct = a.context && a.context.percent;
     let reason = null;
-    if (pct != null && pct >= s.contextHandoffPercent) reason = `context ${fmtPct(a.context)} reached the ${s.contextHandoffPercent}% handoff limit`;
+    // A limit below the agent's own starting context can never be met: only runtime applies.
+    const ctxLimitActive = a.baselinePercent == null || a.baselinePercent < s.contextHandoffPercent;
+    if (!ctxLimitActive && !a.baselineWarned) {
+      a.baselineWarned = true;
+      event(c, 'threshold-below-baseline', { agent: a.id, baseline: a.baselinePercent, limit: s.contextHandoffPercent });
+    }
+    if (ctxLimitActive && pct != null && pct >= s.contextHandoffPercent) reason = `context ${fmtPct(a.context)} reached the ${s.contextHandoffPercent}% handoff limit`;
     else if (runMin >= s.runtimeLimitMinutes) reason = `runtime ${Math.floor(runMin)} min reached the ${s.runtimeLimitMinutes} min limit`;
     if (reason) {
       a.gate = { reason, at: iso(), percent: pct, runtimeMin: round1(runMin), kind: pct != null && pct >= s.contextHandoffPercent ? 'context' : 'runtime' };
@@ -468,6 +474,10 @@ function spawnGate(c, isSub) {
       if (!task) {
         const ids = Object.values(st.tasks).filter(S.isOutstanding).map((t) => t.id);
         decision = deny(`[Claude Orchestrator] Unknown task ${id} in this project. Outstanding tasks: ${ids.join(', ') || 'none'}.`);
+        return;
+      }
+      if (task.status === 'needs_attention' && !force) {
+        decision = deny(`[Claude Orchestrator] Task ${id} already used ${task.attempts} agents and needs the user's attention. Ask the user; only if they want another attempt, include ${FORCE} in the prompt.`);
         return;
       }
       if (task.status === 'completed' || task.status === 'cancelled') {
@@ -632,22 +642,31 @@ function onSubagentStop(c) {
     a.lastActivity = iso();
     const task = st.tasks[a.taskId];
     if (a.gate) {
-      const written = H.fileHasContent(a.handoffPath, 80);
+      let written = H.fileHasContent(a.handoffPath, 80);
+      if (!written && H.looksLikeHandoff(c.input.last_assistant_message)) {
+        H.saveAgentHandoff(a, task, c.input.last_assistant_message);
+        written = true;
+      }
       if (!written && !c.input.stop_hook_active && !a.stopBlocked) {
         a.stopBlocked = true;
         decision = { decision: 'block', reason: H.checkpointReason(a) };
         return;
       }
-      if (!written) H.writeAutoHandoff(c.dir, st, a, task, 'the agent reached its checkpoint but finished without writing a handoff');
+      if (!written) H.writeAutoHandoff(c.dir, st, a, task, 'the agent reached its checkpoint but its final reply was not a handoff');
       a.status = 'handed_off';
       a.endedAt = iso();
       if (task) {
         H.recordHandoff(st, { kind: 'subagent', taskId: task.id, fromAgent: a.id, reason: a.gate.reason, path: a.handoffPath, auto: !!a.autoHandoff, contextPercent: a.context && a.context.percent });
-        task.status = 'replacement_pending';
         task.currentAgent = null;
         task.updatedAt = iso();
-        S.addPending(st, task.id);
         H.writeBrief(c.dir, st, task);
+        if (task.attempts >= c.cfg.subagents.maxAttemptsPerTask) {
+          task.status = 'needs_attention';
+          event(c, 'needs-attention', { task: task.id, attempts: task.attempts });
+        } else {
+          task.status = 'replacement_pending';
+          S.addPending(st, task.id);
+        }
       }
       event(c, 'handoff', { agent: a.id, task: a.taskId, auto: !!a.autoHandoff, pct: a.context && a.context.percent });
     } else {
@@ -682,7 +701,11 @@ function onStop(c) {
       for (const a of Object.values(st.agents)) if (a.sessionId === c.sid && a.status === 'running') a.seenRunning = blob.includes(a.id);
     }
     const notices = mainNotices(st, c, sess, 'stop');
-    if (st.master && !st.master.consumedBy) refreshMaster(st, c);
+    if (st.master && !st.master.consumedBy) {
+      const notes = H.extractNotes(c.input.last_assistant_message);
+      if (notes) require('./store').writeTextAtomic(st.master.notesPath, notes + '\n');
+      refreshMaster(st, c);
+    }
     const m = st.master;
     const sys = [];
     if (m && !m.consumedBy && m.state === 'ready' && !m.announced && m.sessionId === c.sid) {

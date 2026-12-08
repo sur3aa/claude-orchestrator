@@ -16,6 +16,7 @@ const DEFAULTS = Object.freeze({
     contextHandoffPercent: 30,
     autoReplace: true,
     readOnlyCallsAfterCheckpoint: 6,
+    maxAttemptsPerTask: 4,
   },
   mainAgent: {
     warningPercent: 50,

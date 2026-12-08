@@ -6,6 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const { Sandbox, MockSession, ctxText, isDeny, denyText } = require('./helpers');
 
+const HANDOFF_REPLY = '## Original task\nx\n## Completed work\ny\n## Outstanding work\nz\n';
+
 function setup(name) {
   const sb = new Sandbox(name);
   test.after(() => sb.cleanup());
@@ -105,6 +107,29 @@ test('subagent: context checkpoint → handoff → replacement → duplicate pre
   assert.match(denyText(unknown.pre), /Unknown task T-0099/);
 });
 
+test('subagent: a handoff given as the final reply is saved without any file write', () => {
+  const sb = setup('replyhandoff');
+  const proj = sb.project('ProjRH');
+  const s = new MockSession(sb, proj, 'sessRH');
+  s.start();
+  const { toolUseId } = s.spawn('Migrate the database helpers');
+  s.agentStart('agentreply', toolUseId);
+  s.agentTokens('agentreply', 40000);
+  s.agentTool('agentreply', 'Read', {});
+  s.agentTokens('agentreply', 65000);
+  assert.equal(isDeny(s.agentTool('agentreply', 'Edit', { file_path: path.join(proj, 'db.js') }).pre), true);
+  const reply = '## Original task\nMigrate helpers\n## Completed work\n- moved query()\n## Outstanding work\n- move tx()\n## Findings and decisions\n- keep pool size\n## Modified files\n- db.js\n';
+  assert.equal(s.agentStop('agentreply', reply).out, null, 'no block: the reply is a valid handoff');
+  const st = sb.state(proj);
+  const a = st.agents.agentreply;
+  assert.equal(a.status, 'handed_off');
+  assert.notEqual(a.autoHandoff, true);
+  const doc = fs.readFileSync(a.handoffPath, 'utf8');
+  assert.match(doc, /Written by the agent at its checkpoint/);
+  assert.match(doc, /move tx\(\)/);
+  assert.match(fs.readFileSync(st.tasks[a.taskId].briefPath, 'utf8'), /agentreply/);
+});
+
 test('subagent: runtime limit triggers the checkpoint; a missing handoff blocks once, then is written automatically', () => {
   const sb = setup('runtime');
   const proj = sb.project('ProjR');
@@ -149,6 +174,8 @@ test('subagent: several agents finishing at different times are tracked independ
   for (const n of ['alpha', 'beta', 'gamma']) assert.equal(st.tasks[st.agents['agent-' + n].taskId].title, n);
   s.agentStop('agent-beta', 'beta done');
   sb.advance(1);
+  s.agentTokens('agent-alpha', 40000);
+  s.agentTool('agent-alpha', 'Read', {});
   s.agentTokens('agent-alpha', 70000);
   assert.equal(isDeny(s.agentTool('agent-alpha', 'Bash', {}).pre), true);
   s.agentStop('agent-alpha', 'x', false);
@@ -159,6 +186,41 @@ test('subagent: several agents finishing at different times are tracked independ
   const byTitle = Object.fromEntries(Object.values(st.tasks).map((t) => [t.title, t.status]));
   assert.deepEqual(byTitle, { alpha: 'replacement_pending', beta: 'completed', gamma: 'completed' });
   assert.equal(Object.values(st.agents).filter((a) => a.status === 'running').length, 0);
+});
+
+test('subagent: a limit below the starting context is ignored; repeated checkpoints stop at the attempt cap', () => {
+  const sb = setup('guards');
+  const proj = sb.project('ProjGuard');
+  const s = new MockSession(sb, proj, 'sessGuard');
+  s.start();
+  // Starts at 35% (above the 30% limit): context limit inactive, runtime still applies.
+  const a = s.spawn('Big-context task');
+  s.agentStart('agentbig01', a.toolUseId);
+  s.agentTokens('agentbig01', 70000);
+  assert.equal(isDeny(s.agentTool('agentbig01', 'Read', {}).pre), false);
+  s.agentTokens('agentbig01', 90000);
+  assert.equal(isDeny(s.agentTool('agentbig01', 'Read', {}).pre), false);
+  sb.advance(25);
+  assert.match(denyText(s.agentTool('agentbig01', 'Read', {}).pre), /runtime/);
+  s.agentStop('agentbig01', HANDOFF_REPLY);
+  // Attempts 2..4 also checkpoint; after the 4th the task needs attention instead of looping.
+  let st = sb.state(proj);
+  const tid = st.agents.agentbig01.taskId;
+  for (let i = 2; i <= 4; i++) {
+    const r = s.spawn('[orch-task:' + tid + '] Continue.');
+    assert.equal(r.pre.out, null);
+    s.agentStart('agentrep0' + i, r.toolUseId);
+    s.agentTokens('agentrep0' + i, 20000);
+    s.agentTool('agentrep0' + i, 'Read', {});
+    sb.advance(25);
+    s.agentTool('agentrep0' + i, 'Read', {});
+    s.agentStop('agentrep0' + i, HANDOFF_REPLY);
+  }
+  st = sb.state(proj);
+  assert.equal(st.tasks[tid].status, 'needs_attention');
+  assert.deepEqual(st.pendingReplacements, []);
+  assert.match(denyText(s.spawn('[orch-task:' + tid + '] Again.').pre), /needs the user's attention/);
+  assert.equal(s.spawn('[orch-task:' + tid + '] Again. [orch-force]').pre.out, null);
 });
 
 test('duplicate prevention for identical unmarked prompts, with an explicit override', () => {
@@ -195,7 +257,7 @@ test('main agent: thresholds, paused spawns, master handoff, fresh-session recov
   assert.match(txt, /M-0001-notes\.md/);
   let st = sb.state(proj);
   assert.equal(st.master.state, 'preparing');
-  assert.ok(fs.existsSync(st.master.notesPath));
+  assert.match(txt, /## Master handoff notes/);
   const blocked = s.spawn('New feature work');
   assert.match(denyText(blocked.pre), /New subagent work is paused/);
 
@@ -205,15 +267,13 @@ test('main agent: thresholds, paused spawns, master handoff, fresh-session recov
   assert.match(stop1.out.reason, /master handoff notes/);
   assert.equal(s.stop().out, null, 'blocks once per level');
 
-  fs.writeFileSync(
-    st.master.notesPath,
-    '# Master handoff notes\n## Project overview\nA parser project.\n## Current objectives\n- ship v2\n## Completed work\n- lexer\n## Important decisions\n- keep CommonJS\n## Outstanding problems\n- flaky test\n## Next recommended actions\n- finish migration\n'
-  );
-  s.mainTool('Write', { file_path: st.master.notesPath });
+  // The main agent replies with its notes; the orchestrator saves them (no file write needed).
+  const reply =
+    'Here is the checkpoint.\n\n## Master handoff notes\n### Project overview\nA parser project.\n### Current objectives\n- ship v2\n### Completed work\n- lexer\n### Important decisions\n- keep CommonJS\n### Outstanding problems\n- flaky test\n### Next recommended actions\n- finish migration\n';
+  assert.equal(s.stop(false, [], reply).out, null, 'ready, but not announced while a subagent is still running');
   st = sb.state(proj);
   assert.equal(st.master.state, 'ready');
-  // Not announced while the subagent is still running.
-  assert.equal(s.stop().out, null);
+  assert.match(fs.readFileSync(st.master.notesPath, 'utf8'), /keep CommonJS/);
   s.agentStop('agentmig01', 'Migration written.');
   const ann = s.stop();
   assert.match(ann.out.systemMessage, /start a fresh Claude Code session/);
