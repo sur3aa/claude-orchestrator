@@ -1,5 +1,7 @@
 # Claude Orchestrator
 
+![One agent fills its context, writes a handoff note, and a fresh agent carries on](assets/hero.svg)
+
 [![tests](https://github.com/sur3aa/claude-orchestrator/actions/workflows/tests.yml/badge.svg)](https://github.com/sur3aa/claude-orchestrator/actions/workflows/tests.yml)
 
 Local orchestration for Claude Code on Windows. It does four things:
