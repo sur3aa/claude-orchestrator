@@ -88,13 +88,23 @@ function withLock(lockPath, fn, { timeoutMs = 4000, staleMs = 15000 } = {}) {
   ensureDir(path.dirname(lockPath));
   const start = Date.now();
   let got = false;
+  let deniedSince = 0;
   for (;;) {
     try {
       fs.mkdirSync(lockPath);
       got = true;
       break;
     } catch (e) {
+      if (['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) {
+        // Windows reports these while another process is still removing the lock.
+        // A folder that really is read-only keeps failing, so stop waiting after 1 s.
+        deniedSince = deniedSince || Date.now();
+        if (Date.now() - deniedSince > Math.min(1000, timeoutMs)) break;
+        sleep(5 + Math.random() * 15);
+        continue;
+      }
       if (e.code !== 'EEXIST') break;
+      deniedSince = 0;
       try {
         const st = fs.statSync(lockPath);
         if (Date.now() - st.mtimeMs > staleMs) {
