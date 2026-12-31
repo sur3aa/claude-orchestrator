@@ -1,5 +1,7 @@
 # Claude Orchestrator
 
+[![tests](https://github.com/sur3aa/claude-orchestrator/actions/workflows/tests.yml/badge.svg)](https://github.com/sur3aa/claude-orchestrator/actions/workflows/tests.yml)
+
 Local orchestration for Claude Code on Windows. It does four things:
 
 - Watches the context use of the main agent and each subagent.
@@ -12,7 +14,7 @@ A VS Code sidebar and status bar show what is happening.
 It runs entirely on Claude Code hooks, local JSON files and VS Code file watchers. It makes **no AI calls, uses no external services and runs no background process.**
 
 ```
-C:\dev\claude-orchestrator
+claude-orchestrator
   engine/            hook.js (all hook events), statusline.js, cli.js, lib/ (no dependencies)
   extension/         VS Code extension (TypeScript, no framework)
   install/           install.js / uninstall.js (merge into ~/.claude/settings.json, with backup)
@@ -23,12 +25,13 @@ C:\dev\claude-orchestrator
 ## Install
 
 ```powershell
-cd C:\dev\claude-orchestrator
+git clone https://github.com/sur3aa/claude-orchestrator
+cd claude-orchestrator
 node install\install.js --dry-run       # shows every change; writes nothing
-node install\install.js --extension     # backs up settings.json, adds hooks + status line, installs the prebuilt extension
+node install\install.js --extension --build   # backs up settings.json, adds hooks + status line, builds and installs the extension
 ```
 
-`--extension` installs the prebuilt `extension\claude-orchestrator.vsix`. Add `--build` to repackage it first (downloads `@vscode/vsce` through npx).
+The built extension isn't in this repository, so the first install needs `--build` (it downloads `@vscode/vsce` through npx).
 
 The installer:
 
@@ -216,3 +219,7 @@ cd extension; npm test                     # view model + webview render: 6 test
 node test-vscode\run-activation.js         # real VS Code activation in an isolated instance
 node test-vscode\preview.js <outDir>       # PNG screenshots of every tab (headless Edge)
 ```
+
+## Credits
+
+Made by Malik Nakoa. An independent project, not affiliated with Anthropic. MIT licence.
