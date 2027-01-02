@@ -105,6 +105,8 @@ test('hook detection reads ~/.claude/settings.json without changing it', () => {
   assert.deepEqual(h, { installed: true, statusLine: true, events: ['PreToolUse'] });
   assert.equal(fs.readFileSync(f, 'utf8'), before);
   assert.equal(M.readHookStatus(path.join(sb.root, 'missing.json')).installed, false);
+  fs.writeFileSync(f, before.split('/claude-orchestrator/').join('/my tools/'));
+  assert.equal(M.readHookStatus(f).installed, true, 'the folder can have any name');
 });
 
 module.exports = { busyProject, sb, M, HOOKS_ON };

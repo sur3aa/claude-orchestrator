@@ -11,3 +11,8 @@ jobs:
         with:
           node-version: 22
       - run: npm test
+      - name: Sidebar tests
+        working-directory: extension
+        run: npm ci && npm test
+      - name: Break it on purpose
+        run: node tools/break-it.js

@@ -21,6 +21,7 @@ claude-orchestrator
   extension/         VS Code extension (TypeScript, no framework)
   install/           install.js / uninstall.js (merge into ~/.claude/settings.json, with backup)
   test/              engine + installer tests (node --test)
+  tools/             break-it.js (checks that the tests notice real faults)
   docs/design.md     design record
 ```
 
@@ -39,11 +40,13 @@ The installer:
 
 - **backs up** `~/.claude/settings.json` to `~/.claude/backups/settings.json.pre-orchestrator-<time>`.
 - **appends** one hook per event next to any hooks you already have. Nothing is removed.
+- **stops without changing anything** if `settings.json` isn't valid JSON.
+- can be run again at any time. If you moved the folder, it points the hooks at the new place.
 - adds the status line **only if you have none**.
 - creates `~/.claude/orchestrator/config.json` with defaults if it doesn't exist.
 - installs the extension from `extension/claude-orchestrator.vsix` (about 53 KB).
 
-To remove it: `node install\uninstall.js --extension`. This removes only what the installer added. State, handoffs and config are kept.
+To remove it: `node install\uninstall.js --extension`. This removes only what the installer added, even if you put a hook of your own in the same group. State, handoffs and config are kept.
 
 After installing, reload VS Code and start a new Claude Code session.
 
@@ -88,7 +91,7 @@ Your home folder, drive roots, missing folders and `~/.claude` itself are never 
 3. **The main agent is told** to launch exactly one replacement for each checkpointed task, with a prompt starting `[orch-task:T-xxxx]`. A Stop hook enforces this once per task.
 4. **The replacement** automatically receives a brief: the original task, every earlier handoff, and the rule not to redo verified work.
 5. **Duplicate launches are refused.** That covers a second agent for a task that is still running, relaunching a completed task, and an identical prompt while it is running. Adding `[orch-force]` overrides this.
-6. **After 4 agents on one task** (`maxAttemptsPerTask`), the task is marked *needs attention* instead of looping.
+6. **After 4 agents on one task** (`maxAttemptsPerTask`), the task is marked *needs attention* instead of looping. Agents that died with their session count; launches that were refused don't.
 7. **Main agent thresholds:**
    - at 20% it gets a single warning.
    - at 25% new subagent launches are paused. It's told to let running agents finish, then reply with master-handoff notes. The engine saves those notes and adds tasks, agents, handoffs and files to them.
@@ -126,7 +129,7 @@ A handoff is loaded only once. Later sessions just get a short list of outstandi
 | Value | Status | Source |
 |---|---|---|
 | Main-agent context **tokens** | **Real** | API-reported usage of the latest request in Claude Code's session log (input + cache read + cache creation) |
-| Main-agent context **%** | **Actual** in terminal sessions with the status line (Claude Code reports the window size). **Derived (≈)** in the VS Code panel | tokens ÷ window. The VS Code panel does not run the status line, so the window comes from earlier status-line readings or from config: 1,000,000 for the documented 1M models (Fable 5.x, Opus 5.5/5/4.x, Sonnet 5.5/5/4.6, Haiku 5.5), 200,000 for Haiku 4.5 and for any model not listed |
+| Main-agent context **%** | **Actual** in terminal sessions with the status line (Claude Code reports the window size). **Derived (≈)** in the VS Code panel | tokens ÷ window. The VS Code panel does not run the status line, so the window comes from earlier status-line readings or from config: 1,000,000 for the documented 1M models (Fable 5.x, Opus 5.6/5.5/5/4.x, Sonnet 5.6/5.5/5/4.6, Haiku 5.5), 200,000 for Haiku 4.5 and for any model not listed |
 | Subagent tokens | **Real** | Each subagent's own log (`<session>/subagents/agent-<id>.jsonl`) |
 | Subagent % | **Derived (≈)** | tokens ÷ configured window. Claude Code never reports a window size for subagents. Readings lag by one tool call, because the agent's first token count is written to its log only after its first tool call |
 | Runtime, tool calls, files changed by Write/Edit | **Real** | Hook events |
@@ -216,7 +219,8 @@ The picker chooses a model and reasoning effort for each task, locally, without 
 ## Tests
 
 ```powershell
-npm test                                   # engine, picker + installer: 45 tests
+npm test                                   # engine, picker + installer: 57 tests
+npm run break                              # puts 15 faults in, one at a time; the tests must notice each
 cd extension; npm test                     # view model + webview render: 6 tests
 node test-vscode\run-activation.js         # real VS Code activation in an isolated instance
 node test-vscode\preview.js <outDir>       # PNG screenshots of every tab (headless Edge)

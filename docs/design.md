@@ -67,7 +67,7 @@ Priorities, in order: reliable handoffs, reliable recovery, accurate monitoring,
 - **State:** `<project>/.claude/orchestrator/state.json`.
   - Locked read-modify-write (mkdir lock with stale-lock breaking).
   - Atomic writes (temp file then rename), with the previous version kept as `.bak`.
-  - A corrupt file is preserved as `state.corrupt-*.json`.
+  - A corrupt file is preserved as `state.corrupt-*.json`, and a broken `config.json` as `config.corrupt-*.json`.
 - **Tasks:** each Agent call becomes a task, `T-nnnn`. A replacement reuses its task through the `[orch-task:T-nnnn]` marker.
 - **Matching agents to calls:** spawns are matched to SubagentStart through the `toolUseId` in the agent's `.meta.json`, falling back to the agent type.
 - **Sessions:** tracked separately. A session counts as interrupted only after 20 quiet minutes without a SessionEnd, so concurrent sessions in one project never interrupt each other.

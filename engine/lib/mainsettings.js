@@ -8,7 +8,7 @@
 // restore() (and by the uninstaller), unless the user changed them since.
 const fs = require('fs');
 const path = require('path');
-const { readJson, writeJsonAtomic } = require('./store');
+const { readJson, readUserJson, writeJsonAtomic } = require('./store');
 const P = require('./paths');
 const PK = require('./picker');
 const { iso } = require('./util');
@@ -20,14 +20,7 @@ function selectionPath() {
 }
 function readSettings() {
   const f = P.claudeSettingsPath();
-  if (!fs.existsSync(f)) return { data: {}, file: f };
-  let txt;
-  try {
-    txt = fs.readFileSync(f, 'utf8');
-    return { data: txt.trim() ? JSON.parse(txt) : {}, file: f };
-  } catch (e) {
-    throw new Error(`${f} is not valid JSON; nothing was changed`);
-  }
+  return { data: readUserJson(f).data || {}, file: f };
 }
 function backup(file, tag) {
   if (!fs.existsSync(file)) return null;

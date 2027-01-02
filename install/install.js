@@ -11,14 +11,20 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const P = require('../engine/lib/paths');
 const C = require('../engine/lib/config');
-const { writeJsonAtomic, readJson } = require('../engine/lib/store');
+const { writeJsonAtomic, readUserJson } = require('../engine/lib/store');
 
 const ENGINE = path.join(__dirname, '..', 'engine').replace(/\\/g, '/');
-const MARK = 'claude-orchestrator/engine/';
 const TOOL_EVENTS = ['PreToolUse', 'PostToolUse', 'PostToolUseFailure'];
 const OTHER_EVENTS = ['SessionStart', 'UserPromptSubmit', 'SubagentStart', 'SubagentStop', 'Stop', 'PreCompact', 'SessionEnd'];
 
-const isOurs = (x) => JSON.stringify(x || '').replace(/\\\\/g, '/').includes(MARK);
+// Ours if it runs from this copy, whatever its folder is called, or from another copy whose folder
+// still has the project's name (GitHub's ZIP unpacks as claude-orchestrator-main).
+const OTHER_COPY = /claude-orchestrator[^/"]*\/engine\/(hook|statusline)\.js/i;
+function isOurs(x) {
+  const cmd = String((x && x.command) || '').replace(/\\/g, '/');
+  return cmd.toLowerCase().includes(ENGINE.toLowerCase() + '/') || OTHER_COPY.test(cmd);
+}
+const oursIn = (group) => (group && Array.isArray(group.hooks) ? group.hooks : []).filter(isOurs);
 const hookCmd = (ev) => `node "${ENGINE}/hook.js" ${ev}`;
 
 /** Pure merge: returns { next, changes, statusLineKept }. Never removes anything that is not ours. */
@@ -28,7 +34,14 @@ function mergeSettings(cur) {
   next.hooks = next.hooks && typeof next.hooks === 'object' ? next.hooks : {};
   for (const ev of [...TOOL_EVENTS, ...OTHER_EVENTS]) {
     const groups = Array.isArray(next.hooks[ev]) ? next.hooks[ev] : [];
-    if (groups.some(isOurs)) continue;
+    const mine = groups.flatMap(oursIn);
+    if (mine.length) {
+      // Already there, but the folder may have been moved since: a hook that points at nothing does nothing.
+      const old = mine.filter((h) => h.command !== hookCmd(ev));
+      for (const h of old) h.command = hookCmd(ev);
+      if (old.length) changes.push(`hooks.${ev}: point the orchestrator hook at this folder`);
+      continue;
+    }
     const group = { hooks: [{ type: 'command', command: hookCmd(ev), timeout: 10 }] };
     if (TOOL_EVENTS.includes(ev)) group.matcher = '*';
     groups.push(group);
@@ -36,18 +49,22 @@ function mergeSettings(cur) {
     changes.push(`hooks.${ev}: add orchestrator hook`);
   }
   let statusLineKept = false;
+  const line = `node "${ENGINE}/statusline.js"`;
   if (!next.statusLine) {
-    next.statusLine = { type: 'command', command: `node "${ENGINE}/statusline.js"` };
+    next.statusLine = { type: 'command', command: line };
     changes.push('statusLine: add orchestrator status line');
   } else if (!isOurs(next.statusLine)) statusLineKept = true;
+  else if (next.statusLine.command !== line) {
+    next.statusLine.command = line;
+    changes.push('statusLine: point the orchestrator status line at this folder');
+  }
   return { next, changes, statusLineKept };
 }
 
 function main(argv) {
   const dry = argv.includes('--dry-run');
   const settingsPath = P.claudeSettingsPath();
-  const r = readJson(settingsPath);
-  if (r.exists && !r.data) throw new Error(`${settingsPath} is not valid JSON; fix it first (nothing was changed).`);
+  const r = readUserJson(settingsPath);
   const { next, changes, statusLineKept } = mergeSettings(r.data || {});
   const cfgExists = fs.existsSync(P.globalConfigPath());
   console.log(`settings: ${settingsPath}`);
@@ -100,4 +117,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { mergeSettings, main, isOurs, hookCmd };
+module.exports = { mergeSettings, main, isOurs, oursIn, hookCmd };

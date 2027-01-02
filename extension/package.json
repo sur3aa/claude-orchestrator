@@ -2,7 +2,7 @@
   "name": "claude-orchestrator",
   "displayName": "Claude Orchestrator",
   "description": "Local sidebar and status bar for Claude Code orchestration: agents, context, handoffs and recovery. Reads local files only; makes no AI calls.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "local",
   "private": true,
   "license": "MIT",
