@@ -33,7 +33,9 @@ const CATALOG = [
 // Effort levels each model accepts (documented). Unknown models: none assumed.
 const MODEL_EFFORTS = {
   'claude-haiku-5-5': EFFORTS,
+  'claude-sonnet-5-6': EFFORTS,
   'claude-sonnet-5-5': EFFORTS,
+  'claude-opus-5-6': EFFORTS,
   'claude-opus-5-5': EFFORTS,
   'claude-fable-5-2': EFFORTS,
   'claude-fable-5-1': EFFORTS,

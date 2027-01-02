@@ -1,10 +1,11 @@
 {
   "name": "claude-orchestrator",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local, hook-based orchestration for Claude Code: context monitoring, subagent checkpoints, handoffs and fresh-session recovery.",
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/flows.test.js test/install.test.js test/picker.test.js test/unit.test.js",
+    "test": "node --test --test-concurrency=1 test/flows.test.js test/faults.test.js test/install.test.js test/picker.test.js test/unit.test.js",
+    "break": "node tools/break-it.js",
     "test:ext": "cd extension && npm test",
     "test:vscode": "node extension/test-vscode/run-activation.js",
     "install:dry": "node install/install.js --dry-run"

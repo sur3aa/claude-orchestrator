@@ -158,6 +158,17 @@ function newAgentRecord(c, id, type, task) {
 }
 
 // ---------- shared transitions ----------
+/** Queue a replacement agent, unless the task has used up its attempts. However an agent ended, the limit is the same. */
+function replaceOrStop(st, c, task, status) {
+  if (task.attempts >= c.cfg.subagents.maxAttemptsPerTask) {
+    task.status = 'needs_attention';
+    event(c, 'needs-attention', { task: task.id, attempts: task.attempts });
+  } else {
+    task.status = status;
+    S.addPending(st, task.id);
+  }
+}
+
 function interruptAgent(st, c, a, why) {
   a.status = 'interrupted';
   a.endedAt = a.endedAt || iso();
@@ -165,10 +176,9 @@ function interruptAgent(st, c, a, why) {
   if (!task || !S.isOutstanding(task) || task.currentAgent !== a.id) return;
   if (!H.fileHasContent(a.handoffPath)) H.writeAutoHandoff(c.dir, st, a, task, why);
   H.recordHandoff(st, { kind: 'subagent', taskId: task.id, fromAgent: a.id, reason: why, path: a.handoffPath, auto: !!a.autoHandoff, contextPercent: a.context && a.context.percent });
-  task.status = 'interrupted';
   task.currentAgent = null;
   task.updatedAt = iso();
-  S.addPending(st, task.id);
+  replaceOrStop(st, c, task, 'interrupted');
   H.writeBrief(c.dir, st, task);
   event(c, 'agent-interrupted', { agent: a.id, task: task.id, why });
 }
@@ -269,6 +279,7 @@ function cleanupStaleSpawns(st) {
 function revertSpawn(st, sp) {
   const task = st.tasks[sp.taskId];
   if (!task || task.status !== 'spawning') return;
+  task.attempts = Math.max(0, (task.attempts || 0) - 1); // no agent ran, so it doesn't count
   if (task.agentIds.length) {
     task.status = 'replacement_pending';
     S.addPending(st, task.id);
@@ -770,13 +781,7 @@ function onSubagentStop(c) {
         task.currentAgent = null;
         task.updatedAt = iso();
         H.writeBrief(c.dir, st, task);
-        if (task.attempts >= c.cfg.subagents.maxAttemptsPerTask) {
-          task.status = 'needs_attention';
-          event(c, 'needs-attention', { task: task.id, attempts: task.attempts });
-        } else {
-          task.status = 'replacement_pending';
-          S.addPending(st, task.id);
-        }
+        replaceOrStop(st, c, task, 'replacement_pending');
       }
       event(c, 'handoff', { agent: a.id, task: a.taskId, auto: !!a.autoHandoff, pct: a.context && a.context.percent });
     } else {

@@ -55,11 +55,12 @@ export function readHookStatus(settingsPath = P.claudeSettingsPath()): HookStatu
   const r = store.readJson(settingsPath);
   const s = r.data || {};
   const events: string[] = [];
+  // By file, not by folder name: a GitHub ZIP unpacks as claude-orchestrator-main, and a clone can be called anything.
+  const runs = (x: Any, file: string) => !!x && String(x.command || '').replace(/\\/g, '/').includes(`/engine/${file}`);
   for (const [ev, groups] of Object.entries(s.hooks || {})) {
-    if (JSON.stringify(groups).replace(/\\\\/g, '/').includes('claude-orchestrator/engine/hook.js')) events.push(ev);
+    if (Array.isArray(groups) && groups.some((g: Any) => g && Array.isArray(g.hooks) && g.hooks.some((h: Any) => runs(h, 'hook.js')))) events.push(ev);
   }
-  const sl = s.statusLine && JSON.stringify(s.statusLine).replace(/\\\\/g, '/').includes('claude-orchestrator/engine/statusline.js');
-  return { installed: events.length > 0, statusLine: !!sl, events };
+  return { installed: events.length > 0, statusLine: runs(s.statusLine, 'statusline.js'), events };
 }
 
 export function fmtCtx(ctx: Any): string {

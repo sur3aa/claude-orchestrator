@@ -7,16 +7,19 @@ const path = require('path');
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 const P = require('../engine/lib/paths');
-const { writeJsonAtomic, readJson } = require('../engine/lib/store');
-const { isOurs } = require('./install');
+const { writeJsonAtomic, readUserJson } = require('../engine/lib/store');
+const { isOurs, oursIn } = require('./install');
 
 function unmerge(cur) {
   const next = JSON.parse(JSON.stringify(cur || {}));
   const changes = [];
   for (const [ev, groups] of Object.entries(next.hooks || {})) {
     if (!Array.isArray(groups)) continue;
-    const kept = groups.filter((g) => !isOurs(g));
-    if (kept.length !== groups.length) changes.push(`hooks.${ev}: remove orchestrator hook`);
+    // Hook by hook: a group can also hold a hook the user added.
+    const touched = groups.filter((g) => oursIn(g).length);
+    for (const g of touched) g.hooks = g.hooks.filter((h) => !isOurs(h));
+    const kept = groups.filter((g) => !touched.includes(g) || g.hooks.length);
+    if (touched.length) changes.push(`hooks.${ev}: remove orchestrator hook`);
     if (kept.length) next.hooks[ev] = kept;
     else delete next.hooks[ev];
   }
@@ -30,7 +33,7 @@ function unmerge(cur) {
 
 function main(argv) {
   const settingsPath = P.claudeSettingsPath();
-  const r = readJson(settingsPath);
+  const r = readUserJson(settingsPath);
   if (!r.data) return console.log('No settings.json; nothing to remove.');
   const { next, changes } = unmerge(r.data);
   console.log(changes.length ? changes.map((c) => '  - ' + c).join('\n') : '  (no orchestrator hooks found)');
@@ -55,5 +58,12 @@ function main(argv) {
   console.log('Uninstalled. State, handoffs and config were kept.');
 }
 
-if (require.main === module) main(process.argv.slice(2));
+if (require.main === module) {
+  try {
+    main(process.argv.slice(2));
+  } catch (e) {
+    console.error('error: ' + e.message);
+    process.exitCode = 1;
+  }
+}
 module.exports = { unmerge };

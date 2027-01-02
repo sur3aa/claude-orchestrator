@@ -1,6 +1,7 @@
 'use strict';
 // Global configuration (~/.claude/orchestrator/config.json): master switch,
 // per-project exclusions and all thresholds. One file, edited from VS Code.
+const fs = require('fs');
 const path = require('path');
 const { readJson, writeJsonAtomic, withLock } = require('./store');
 const P = require('./paths');
@@ -27,7 +28,7 @@ const DEFAULTS = Object.freeze({
   },
   // Context window per model id, used to turn real token counts into a
   // percentage when Claude Code has not reported the window itself.
-  // Documented windows (Anthropic model table, Nov 2026). "default" is the
+  // Documented windows (Anthropic model table, Dec 2026). "default" is the
   // conservative fallback for any model not listed: never 1M without evidence.
   // A window is raised automatically only when a session's real token count
   // exceeds it (evidence), and replaced by Claude Code's own report when the
@@ -39,11 +40,13 @@ const DEFAULTS = Object.freeze({
     'claude-fable-5': 1000000,
     'claude-mythos-5-2': 1000000,
     'claude-mythos-5-1': 1000000,
+    'claude-opus-5-6': 1000000,
     'claude-opus-5-5': 1000000,
     'claude-opus-5': 1000000,
     'claude-opus-4-8': 1000000,
     'claude-opus-4-7': 1000000,
     'claude-opus-4-6': 1000000,
+    'claude-sonnet-5-6': 1000000,
     'claude-sonnet-5-5': 1000000,
     'claude-sonnet-5': 1000000,
     'claude-sonnet-4-6': 1000000,
@@ -158,6 +161,8 @@ function updateConfig(mutator) {
   const file = P.globalConfigPath();
   return withLock(path.join(P.globalDir(), 'config.lock'), () => {
     const r = readJson(file);
+    // A file somebody broke while editing it by hand still holds their settings: keep a copy.
+    if (r.error && r.exists) fs.copyFileSync(file, path.join(P.globalDir(), `config.corrupt-${Date.now()}.json`));
     const user = isObj(r.data) ? r.data : {};
     const eff = deepMerge(defaults(), user);
     mutator(eff, user);

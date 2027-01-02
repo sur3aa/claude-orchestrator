@@ -2,7 +2,7 @@
   "name": "claude-orchestrator",
   "displayName": "Claude Orchestrator",
   "description": "Local sidebar and status bar for Claude Code orchestration: agents, context, handoffs and recovery. Reads local files only; makes no AI calls.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "local",
   "private": true,
   "license": "MIT",
@@ -61,7 +61,7 @@
   "scripts": {
     "copy-engine": "node scripts/copy-engine.js",
     "compile": "npm run copy-engine && tsc -p .",
-    "test": "npm run compile && node --test test/",
+    "test": "npm run compile && node --test test/model.test.js test/webview.test.js",
     "package": "npm run compile && npx --yes @vscode/vsce@3 package --allow-missing-repository --skip-license -o claude-orchestrator.vsix"
   },
   "devDependencies": {

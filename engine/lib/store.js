@@ -36,6 +36,25 @@ function readJson(file) {
   }
 }
 
+/**
+ * Read a file that belongs to the user, such as Claude Code's settings.json.
+ * Never falls back to a .bak: writing old settings back would undo the user's own changes.
+ */
+function readUserJson(file) {
+  let txt;
+  try {
+    txt = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    if (e.code === 'ENOENT') return { data: null, exists: false };
+    throw e;
+  }
+  try {
+    return { data: txt.trim() ? parse(txt) : {}, exists: true };
+  } catch (e) {
+    throw new Error(`${file} is not valid JSON; fix it first (nothing was changed).`);
+  }
+}
+
 function renameWithRetry(from, to) {
   for (let i = 0; i < 40; i++) {
     try {
@@ -172,4 +191,4 @@ function readJsonlTail(file, maxLines = 2000, maxBytes = 1024 * 1024) {
   }
 }
 
-module.exports = { ensureDir, readJson, writeJsonAtomic, writeTextAtomic, withLock, appendLine, readJsonlTail };
+module.exports = { ensureDir, readJson, readUserJson, writeJsonAtomic, writeTextAtomic, withLock, appendLine, readJsonlTail };
