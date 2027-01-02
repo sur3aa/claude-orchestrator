@@ -221,7 +221,7 @@ The picker chooses a model and reasoning effort for each task, locally, without 
 ```powershell
 npm test                                   # engine, picker + installer: 57 tests
 npm run break                              # puts 15 faults in, one at a time; the tests must notice each
-cd extension; npm test                     # view model + webview render: 6 tests
+cd extension; npm ci; npm test             # view model + webview render: 6 tests
 node test-vscode\run-activation.js         # real VS Code activation in an isolated instance
 node test-vscode\preview.js <outDir>       # PNG screenshots of every tab (headless Edge)
 ```
